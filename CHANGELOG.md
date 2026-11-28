@@ -6,6 +6,13 @@ All notable changes to KTPHLTVRecorder will be documented in this file.
 
 ### Documentation
 
+Re-synced the vendored `include/ktp_matchhandler.inc` with KTPMatchHandler 0.10.189,
+which also fires `ktp_match_aborted` when a pending second half is abandoned
+(`reason=abandoned` / `abandoned_pending`). The forward signature is unchanged, so
+the handler already closes the window for those reasons; only the include's doc text,
+the handler comment and the `MATCH_WINDOW_CLOSE` format doc were stale. Comment-only
+in the `.sma`, so no version bump.
+
 Installation step 1 said to copy the plugin to `addons/amxmodx/plugins/`. This
 plugin consumes KTPMatchHandler forwards and KTPAMXX natives, so it only runs on
 the KTP stack — the path is `addons/ktpamx/plugins/`. Step 1 also now builds via
