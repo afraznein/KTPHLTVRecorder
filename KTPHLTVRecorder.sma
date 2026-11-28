@@ -61,7 +61,7 @@
  * sites in ktp_match_start/ktp_match_end/ktp_match_aborted exactly):
  *   [KTP HLTV] MATCH_WINDOW_OPEN  match_id=<id> half=<h> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> enabled=<0|1>
  *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> score=<a>-<b>
- *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> reason=<secondhalf_cancel|forcereset>
+ *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> reason=<secondhalf_cancel|forcereset|abandoned|abandoned_pending>
  *
  * Both lines are emitted regardless of `hltv_enabled` value. The renamer
  * reads these from each game server's amxx log via paramiko-tail.
@@ -298,8 +298,8 @@ public ktp_match_end(const matchId[], const map[], MatchType:matchType, team1Sco
     }
 }
 
-// Forward from KTPMatchHandler — match closed with no result (2nd-half .cancel
-// or .forcereset). Same window close as ktp_match_end; reason= replaces score=
+// Forward from KTPMatchHandler — match closed with no result (2nd-half .cancel,
+// .forcereset, or a pending 2nd half abandoned). Same close as ktp_match_end; reason= replaces score=
 // because there is no final score, and a 0-0 would read as one.
 public ktp_match_aborted(const matchId[], const map[], MatchType:matchType, const reason[]) {
     new typeStr[16];
