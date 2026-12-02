@@ -31,7 +31,7 @@ This will:
 Hooks `ktp_match_start` / `ktp_match_end` from KTPMatchHandler and emits structured `MATCH_WINDOW_OPEN` / `MATCH_WINDOW_CLOSE` log lines that the data server's `hltv-demo-renamer` service uses to name demos post-match. Since v1.7.0 the plugin does **not** drive recording — HLTV instances record always-on via `record auto_<friendly>` in their own config. One game server pairs 1:1 with one HLTV proxy instance; the HTTP API is used only for the `.hltvrestart` admin command and the match-start `/state` health check (warn-only — the plugin never restarts or recovers HLTV on its own).
 
 ## Dependencies
-- **KTPMatchHandler v0.10.4+** — provides `ktp_match_start` and `ktp_match_end` forwards
+- **KTPMatchHandler v0.10.4+** — provides `ktp_match_start` and `ktp_match_end` forwards; v0.10.188+ also fires `ktp_match_aborted` (an older handler never does)
 - **KTP AMXX Curl module** — non-blocking HTTP POST to the HLTV API
 - **`ktp_version_reporter` shared include** — registers with fleet-wide `amx_ktp_versions` rcon command
 
@@ -64,7 +64,7 @@ new value to every instance's config, let the nightly restarts activate both sid
 and only then drop the old key. The failure mode is not opening that window — it is
 forgetting to close it.
 
-Each game server needs its own config with its paired HLTV port. The HLTV port mapping is documented in `KTP Git Projects/CLAUDE.md` under "Current Servers" (game ports 27015-27019, HLTV ports 27020-27044 across the fleet).
+Each game server needs its own config with its paired HLTV port. The HLTV port mapping is documented in `KTP Git Projects/CLAUDE.md` under "Current Servers".
 
 ## Recording Architecture (v1.7.0+)
 ```
@@ -97,11 +97,11 @@ Example: `ktp_1777070040-ATL1_h1-2604241856-dod_lennon5_b1.dem`. Match-type pref
 - **`.hltvrestart`** — restart paired HLTV instance via the API (ADMIN_RCON, Discord audit for every restart sent, one `HLTV restart result=` log line per request). During an active match (`ktp_is_match_active()`) it needs `.hltvrestart confirm` from the same admin within 10 s; restarts are at least 30 s apart. Refuses without `hltv_api_key` or `hltv_port`. Useful when HLTV disconnects or gets stuck.
 
 ## Server Deployment
-Deploy compiled plugin to production servers using Python/Paramiko (preferred over shell SSH).
-
-**Remote Path:** `~/dod-{port}/serverfiles/dod/addons/ktpamx/plugins/KTPHLTVRecorder.amxx`
-
-See `N:\Nein_\KTP Git Projects\CLAUDE.md` for full paramiko SSH documentation, server credentials, and working deployment scripts. Plugin takes effect on next `plugin_init` (map change or full restart in extension mode — see project-root CLAUDE.md "Deployment Flow").
+A new build is staged as `KTPHLTVRecorder.amxx.new` in each instance's plugins dir
+(`~/dod-{port}/serverfiles/dod/addons/ktpamx/plugins/`) and swaps in at the 03:00 ET nightly
+restart — the only activation path; extension mode never reloads plugins on map change. Stage a
+wave with `KTPInfrastructure/scripts/stage-wave.py`, never by writing `KTPHLTVRecorder.amxx`
+directly. The live build's md5 is recorded outside this repo (the root `fleet-versions` skill), not here.
 
 ## Related Projects
 - `N:\Nein_\KTP Git Projects\KTPMatchHandler` - Source of `ktp_match_start` / `ktp_match_end` forwards

@@ -5,9 +5,9 @@ description: Use BEFORE writing or modifying any KTPHLTVRecorder Pawn code — t
 
 # KTPHLTVRecorder Development
 
-This plugin drives HLTV demo recording/renaming metadata on a production fleet
-(24 instances). It is small and currently clean (2026-07 review: no findings) —
-keep it that way by not reintroducing the pattern it was already fixed for.
+This plugin emits the match-window metadata the data server uses to rename HLTV
+demos on the production fleet; it does not drive recording. Don't reintroduce the
+pattern it was already fixed for.
 
 ## Hard safety rules
 - **NEVER restart game servers** or issue LinuxGSM control commands without the
@@ -36,10 +36,11 @@ keep it that way by not reintroducing the pattern it was already fixed for.
   forwards fire for it like any other join. Anything keyed on "a player connected"
   or on a player count has to account for it — and work started from that forward at
   restart time can find itself in flight when the engine quits.
-- **Dependency on KTPMatchHandler**: recording/window triggers come from its
-  `ktp_match_start`/`ktp_match_end` forwards. Recompile this plugin after ANY
-  KTPMatchHandler change that moves, renames, or changes the signature of those
-  forwards — a stale build won't error, it'll just stop firing silently.
+- **Dependency on KTPMatchHandler**: window triggers come from its
+  `ktp_match_start`/`ktp_match_end`/`ktp_match_aborted` forwards. The build
+  includes `ktp_matchhandler.inc`, so a changed signature fails the compile; a
+  renamed forward or a reordered `MatchType` enum does not — a stale build just
+  stops firing, or mislabels demos, silently. Recompile after ANY such change.
 
 ## Async-boundary identity rule (this repo's exemplar fix, 1.7.2)
 A player **slot index is not an identity**. Any slot captured before a curl
@@ -97,15 +98,20 @@ out to the scratch dir over running tools "in place".
    (outputs `compiled/`, bakes git SHA + build time into `build_info.inc` for
    `amx_ktp_versions`, auto-stages to the KTP DoD Server test tree).
 3. **Review**: `ktp-code-review` agent before any fleet stage.
-4. **Fleet stage**: deploy as `.new` via paramiko (see root CLAUDE.md § SSH);
-   verify staged md5 on all 24 active instances.
-5. **Post-activation verify** (after the nightly): 24/24 on the new md5, no
-   leftover `.new`, and check `/tmp` for cores — `find /tmp -maxdepth 1 -name
-   'core.*' -mtime -1` on every host. A game-tree core search proves nothing
-   (matches only core.so/core.ini/core.wav).
+4. **Fleet stage**: `KTPInfrastructure/scripts/stage-wave.py`, run through
+   `run-fleet-script.py` from a detached worktree at `origin/main`, with
+   `--pull-live <dir>` (the fleet keeps no rollback copy) and an
+   `--expect <basename>=<md5>` pin per artifact. It stages `.new` for the
+   03:00 ET swap and verifies the staged md5 on every target instance.
+5. **Post-activation verify** (after the nightly): every instance on the new
+   md5, no leftover `.new`, and check `/tmp` for cores — `find /tmp -maxdepth 1
+   -name 'core.*' ! -name '*.bt' ! -name '*.reported' -mtime -1` on every host
+   (without the exclusions the crash reporter's sidecars count as cores). A
+   game-tree core search proves nothing (matches only core.so/core.ini/core.wav).
 
 ## Config reference
-`addons/ktpamx/configs/hltv_recorder.ini` per game server: `hltv_api_url`,
+`addons/ktpamx/configs/hltv_recorder.ini` per game server: `hltv_enabled`
+(gates chat and the health check, never the log lines), `hltv_api_url`,
 `hltv_api_key`, `hltv_port` (paired HLTV instance, logged for the renamer),
 `hltv_friendly` (drives chat glob + portal URL). `hltv_stop_delay` is legacy,
 ignored since v1.7.0 — don't wire new logic to it.
