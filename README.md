@@ -1,6 +1,6 @@
 # KTPHLTVRecorder
 
-**Version 1.8.0** - Match-window logger for the always-on HLTV recording pipeline.
+**Version 1.9.0** - Match-window logger for the always-on HLTV recording pipeline.
 
 ## Overview
 
@@ -10,9 +10,9 @@ Since v1.7.0, HLTV instances record **always-on** via their own config (`record 
 
 - Match-window logging for all match types (`.ktp`, `.scrim`, `.draft`, `.12man`, `.ktpOT`, `.draftOT`) — the renamer's input contract
 - 1:1 game server to HLTV pairing
-- **Match-start health check** - Async `GET /hltv/<port>/state`; warns in chat if HLTV is unreachable, offline, or not recording. Warn-only: it never restarts or recovers anything on its own. If `hltv_api_url` or `hltv_api_key` is unset the check is skipped entirely and the optimistic "recording" announcement prints anyway — the only signal is the boot-time warning in the server log
+- **Match-start health check** - Async `GET /hltv/<port>/state`; warns in chat if HLTV is unreachable, offline, or not recording. Warn-only: it never restarts or recovers anything on its own. If `hltv_api_url`, `hltv_api_key` or `hltv_port` is unset the check is skipped and chat says the recording status was not checked; the boot-time log names what is missing. The request waits up to 10 s
 - **Recording announcements** - Verified match-start chat with the expected demo glob + portal URL; match-end chat pointing at the portal
-- **Admin HLTV restart command** - `.hltvrestart` or `/hltvrestart` to restart the paired HLTV instance (ADMIN_RCON; HTTP POST with X-Auth-Key, Discord audit)
+- **Admin HLTV restart command** - `.hltvrestart` or `/hltvrestart` to restart the paired HLTV instance (ADMIN_RCON; HTTP POST with X-Auth-Key, Discord audit of every restart sent, one `result=` log line per request). While a match is active it asks for `.hltvrestart confirm` within 10 s; restarts are at least 30 s apart; it refuses when `hltv_api_key` or `hltv_port` is not configured
 
 ## Requirements
 
@@ -56,7 +56,7 @@ hltv_friendly = ATL1
 | `hltv_enabled` | `0` | Gates chat announcements + the match-start health check (1/0). Match-window log lines are emitted regardless |
 | `hltv_api_url` | | HLTV API base URL (used by `.hltvrestart` + health check) |
 | `hltv_api_key` | | API authentication key (X-Auth-Key header) |
-| `hltv_port` | `27020` | Paired HLTV instance port (logged for the renamer) |
+| `hltv_port` | none | Paired HLTV instance port (logged for the renamer). Unset or invalid logs `hltv_port=0` and disables `.hltvrestart` and the health check; it never falls back to 27020, which is Atlanta 1's proxy |
 | `hltv_friendly` | | UPPERCASE fleet alias (e.g. `ATL1`) — drives the demo glob and portal URL in chat. Generic fallback if unset |
 
 `hltv_stop_delay` is a legacy field — ignored since v1.7.0, safe to remove from existing configs.

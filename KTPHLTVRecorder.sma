@@ -1,9 +1,9 @@
-/* KTP HLTV Recorder v1.8.0
+/* KTP HLTV Recorder v1.9.0
  * Match window logger (Phase F+A architecture)
  *
  * AUTHOR: Nein_
- * VERSION: 1.8.0
- * DATE: 2026-11-25
+ * VERSION: 1.9.0
+ * DATE: 2026-12-02
  *
  * DESCRIPTION:
  * In v1.7.0 the recording-control responsibility moves from this plugin to
@@ -49,7 +49,9 @@
  *                                   ; .hltvrestart work regardless
  *   hltv_api_url  = http://...:8087  ; used by .hltvrestart + match-start /state
  *   hltv_api_key  = <key>            ; used by .hltvrestart + match-start /state
- *   hltv_port     = 27020            ; paired HLTV port (logged for renamer)
+ *   hltv_port     = 27020            ; paired HLTV port (logged for renamer); no
+ *                                    ; default -- unset or invalid logs hltv_port=0
+ *                                    ; and disables .hltvrestart + the health check
  *   hltv_friendly = ATL1             ; UPPER fleet alias (NEW v1.7.0) — drives
  *                                    ; the portal-URL hint in match-start chat
  *                                    ; and the demo glob the renamer produces
@@ -67,6 +69,11 @@
  * reads these from each game server's amxx log via paramiko-tail.
  *
  * CHANGELOG (most recent first; full history in CHANGELOG.md):
+ *   v1.9.0 (2026-12-02): hltv_port has no default (0 = not configured);
+ *     .hltvrestart needs `confirm` within 10s during a match, has a 30s
+ *     cooldown, refuses without an API key, and logs one result line. The
+ *     /state check waits 10s and stays quiet when unconfigured. Config reload
+ *     resets old values; unexpected halves log as unknown<N>.
  *   v1.8.0 (2026-11-25): MATCH_WINDOW_CLOSE on ktp_match_aborted (2nd-half
  *     .cancel, .forcereset), which previously left the window open. Builds
  *     against ktp_matchhandler.inc so a forward signature drift fails the compile.
@@ -98,11 +105,21 @@
 #include <ktp_version_reporter>
 
 #define PLUGIN_NAME    "KTP HLTV Recorder"
-#define PLUGIN_VERSION "1.8.0"
+#define PLUGIN_VERSION "1.9.0"
 #define PLUGIN_AUTHOR  "Nein_"
 
 // Admin flag for HLTV restart command
 #define ADMIN_HLTVRESTART ADMIN_RCON
+
+// Seconds. A restart cuts every HLTV viewer and splits the demo mid-half.
+#define RESTART_CONFIRM_WINDOW 10
+#define RESTART_COOLDOWN       30
+
+// /state can run an rcon status poll plus a journal scan before answering.
+#define STATE_TIMEOUT 10
+
+// KTPMatchHandler native; filtered optional so this plugin still loads without it.
+native ktp_is_match_active();
 
 // Match types — mirrors KTPMatchHandler enum (verified against v0.10.121).
 // Used only for the match_type=<str> field in log lines; the renamer maps
@@ -125,8 +142,17 @@ enum MatchType {
 new g_hltvEnabled = 0;
 new g_hltvApiUrl[256];
 new g_hltvApiKey[64];
-new g_hltvPort = 27020;
+new g_hltvPort = 0;       // 0 = not configured; never guess, 27020 is ATL1's proxy
 new g_hltvFriendly[16];   // UPPER fleet alias (e.g., "ATL1") — see config docs above
+
+// .hltvrestart confirmation and cooldown, in get_systime() seconds.
+new g_confirmAuth[35];
+new g_confirmExpires;
+new g_lastRestartSent;
+
+// Requests whose callback has not run yet. Headers are only rebuilt at zero.
+new g_requestsInFlight;
+new g_headerKey[64];      // the key g_curlHeaders was built from
 
 // Pending context for the async match-start health-check callback. Set in
 // ktp_match_start, read in hltv_health_check_callback. One match in flight at
@@ -135,8 +161,7 @@ new g_pendingExpectedDemo[160];
 new g_pendingHalfStr[16];
 new g_pendingPortalPath[64];
 
-// Curl headers — created once at init, reused by .hltvrestart and the
-// match-start /state health check.
+// Curl headers, reused by .hltvrestart and the match-start /state health check.
 // IMPORTANT: never free/recreate while requests are in flight (use-after-free).
 new curl_slist:g_curlHeaders = SList_Empty;
 
@@ -153,6 +178,20 @@ public plugin_init() {
     register_clcmd("say_team .hltvrestart", "cmd_hltv_restart");
     register_clcmd("say /hltvrestart", "cmd_hltv_restart");
     register_clcmd("say_team /hltvrestart", "cmd_hltv_restart");
+    // A quoted chat line arrives as one argv token, so the confirm form needs its own match.
+    register_clcmd("say .hltvrestart confirm", "cmd_hltv_restart_confirm");
+    register_clcmd("say_team .hltvrestart confirm", "cmd_hltv_restart_confirm");
+    register_clcmd("say /hltvrestart confirm", "cmd_hltv_restart_confirm");
+    register_clcmd("say_team /hltvrestart confirm", "cmd_hltv_restart_confirm");
+}
+
+public plugin_natives() {
+    set_native_filter("native_filter_optional");
+}
+
+// Without KTPMatchHandler no match can be active, so a trapped call returning 0 is correct.
+public native_filter_optional(const name[], index, trap) {
+    return equal(name, "ktp_is_match_active") ? PLUGIN_HANDLED : PLUGIN_CONTINUE;
 }
 
 public plugin_cfg() {
@@ -167,22 +206,33 @@ public plugin_end() {
     // logged window timestamps, not via plugin state.
 }
 
-// Build the persistent curl header list. Called ONCE after config load.
-// Headers are reused across all requests; never rebuilt mid-flight.
+// Build the persistent curl header list after each config load. A live request
+// holds a pointer to the list, so a changed key is applied only at zero in flight.
 stock init_curl_headers() {
-    if (g_curlHeaders != SList_Empty)
+    if (equal(g_hltvApiKey, g_headerKey) && (g_curlHeaders != SList_Empty || !g_hltvApiKey[0]))
         return;
 
-    if (!g_hltvApiKey[0]) {
-        log_amx("[KTP HLTV] WARNING: hltv_api_key not configured — API requests will be unauthenticated until the key is set (config re-read at next map change)");
+    if (g_requestsInFlight > 0) {
+        log_amx("[KTP HLTV] hltv_api_key changed but %d request(s) in flight — keeping the previous headers until the next map change",
+            g_requestsInFlight);
         return;
     }
+
+    if (g_curlHeaders != SList_Empty) {
+        curl_slist_free_all(g_curlHeaders);
+        g_curlHeaders = SList_Empty;
+    }
+    copy(g_headerKey, charsmax(g_headerKey), g_hltvApiKey);
+
+    if (!g_hltvApiKey[0])
+        return;
 
     g_curlHeaders = curl_slist_append(SList_Empty, "Content-Type: application/json");
 
     new authHeader[128];
     formatex(authHeader, charsmax(authHeader), "X-Auth-Key: %s", g_hltvApiKey);
     g_curlHeaders = curl_slist_append(g_curlHeaders, authHeader);
+    log_amx("[KTP HLTV] API headers built from the current hltv_api_key");
 }
 
 // ============================================================================
@@ -208,10 +258,12 @@ stock match_type_string(MatchType:matchType, output[], maxlen) {
 }
 
 stock half_string(half, output[], maxlen) {
-    if (half <= 2) {
+    if (half == 1 || half == 2) {
         formatex(output, maxlen, "h%d", half);
-    } else {
+    } else if (half >= 101) {
         formatex(output, maxlen, "ot%d", half - 100);
+    } else {
+        formatex(output, maxlen, "unknown%d", half);
     }
 }
 
@@ -325,12 +377,11 @@ public ktp_match_aborted(const matchId[], const map[], MatchType:matchType, cons
 // more than one match-start in flight on a given server.
 
 stock request_hltv_health_check() {
-    if (!g_hltvApiUrl[0] || g_curlHeaders == SList_Empty) {
-        // Config incomplete — fall back to optimistic announcement so players
-        // still see a predicted demo name. Operator will see config warnings
-        // in plugin_init logs.
-        client_print(0, print_chat, "[KTP] HLTV %s recording: %s",
-            g_pendingHalfStr, g_pendingExpectedDemo);
+    if (!g_hltvApiUrl[0] || g_curlHeaders == SList_Empty || g_hltvPort == 0) {
+        // Nothing was checked, so promise nothing; the load-time log names the gap.
+        client_print(0, print_chat, "[KTP] HLTV %s: recording status not checked", g_pendingHalfStr);
+        log_amx("[KTP HLTV] Health check skipped at match start: api_url=%s api_key=%s hltv_port=%d",
+            g_hltvApiUrl[0] ? "set" : "unset", g_curlHeaders != SList_Empty ? "set" : "unset", g_hltvPort);
         return;
     }
 
@@ -340,20 +391,23 @@ stock request_hltv_health_check() {
     new CURL:curl = curl_easy_init();
     if (!curl) {
         log_amx("[KTP HLTV] ERROR: curl_easy_init() failed for /state");
-        client_print(0, print_chat, "[KTP] HLTV %s recording: %s",
-            g_pendingHalfStr, g_pendingExpectedDemo);
+        client_print(0, print_chat, "[KTP] HLTV %s: recording status not checked", g_pendingHalfStr);
         return;
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, g_curlHeaders);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, STATE_TIMEOUT);
 
+    g_requestsInFlight++;
     curl_easy_perform(curl, "hltv_health_check_callback");
 }
 
 public hltv_health_check_callback(CURL:curl, CURLcode:code) {
+    if (g_requestsInFlight > 0)
+        g_requestsInFlight--;
+
     new bool:reachable = false;
     new bool:processRunning = false;
     new bool:recording = false;
@@ -415,18 +469,25 @@ public hltv_health_check_callback(CURL:curl, CURLcode:code) {
 // Load configuration from hltv_recorder.ini.
 // Tolerates the legacy hltv_stop_delay line (silently ignored in v1.7.0).
 stock load_config() {
+    // plugin_init re-runs per map and globals survive it, so a deleted line must not keep its old value.
+    g_hltvEnabled = 0;
+    g_hltvApiUrl[0] = EOS;
+    g_hltvApiKey[0] = EOS;
+    g_hltvPort = 0;
+    g_hltvFriendly[0] = EOS;
+
     new configsDir[256], configPath[320];
     get_configsdir(configsDir, charsmax(configsDir));
     formatex(configPath, charsmax(configPath), "%s/hltv_recorder.ini", configsDir);
 
     if (!file_exists(configPath)) {
-        server_print("[KTP HLTV] Config not found: %s — .hltvrestart unavailable", configPath);
+        log_amx("[KTP HLTV] WARNING: config not found: %s — hltv_port=0, .hltvrestart and the health check unavailable", configPath);
         return;
     }
 
     new file = fopen(configPath, "r");
     if (!file) {
-        server_print("[KTP HLTV] Failed to open config: %s", configPath);
+        log_amx("[KTP HLTV] WARNING: failed to open config: %s — hltv_port=0, .hltvrestart and the health check unavailable", configPath);
         return;
     }
 
@@ -454,8 +515,8 @@ stock load_config() {
         } else if (equali(key, "hltv_port")) {
             g_hltvPort = str_to_num(value);
             if (g_hltvPort < 1024 || g_hltvPort > 65535) {
-                server_print("[KTP HLTV] WARNING: Invalid hltv_port %d, defaulting to 27020", g_hltvPort);
-                g_hltvPort = 27020;
+                log_amx("[KTP HLTV] WARNING: invalid hltv_port '%s' — treating as not configured (hltv_port=0)", value);
+                g_hltvPort = 0;
             }
         } else if (equali(key, "hltv_friendly")) {
             copy(g_hltvFriendly, charsmax(g_hltvFriendly), value);
@@ -465,6 +526,12 @@ stock load_config() {
 
     fclose(file);
 
+    if (g_hltvPort == 0) {
+        log_amx("[KTP HLTV] WARNING: hltv_port not configured — .hltvrestart and the health check are disabled, window lines log hltv_port=0");
+    }
+    if (!g_hltvApiKey[0]) {
+        log_amx("[KTP HLTV] WARNING: hltv_api_key not configured — .hltvrestart and the health check are disabled");
+    }
     if (!g_hltvFriendly[0]) {
         server_print("[KTP HLTV] WARNING: hltv_friendly not configured — chat announcements will fall back to a generic glob");
     }
@@ -478,13 +545,28 @@ stock load_config() {
 // ============================================================================
 
 public cmd_hltv_restart(id) {
+    new arg2[16];
+    read_argv(2, arg2, charsmax(arg2));
+    return handle_hltv_restart(id, bool:equali(arg2, "confirm"));
+}
+
+public cmd_hltv_restart_confirm(id) {
+    return handle_hltv_restart(id, true);
+}
+
+stock handle_hltv_restart(id, bool:confirmed) {
     if (!(get_user_flags(id) & ADMIN_HLTVRESTART)) {
         client_print(id, print_chat, "[KTP HLTV] You don't have permission to restart HLTV.");
         return PLUGIN_HANDLED;
     }
 
-    if (!g_hltvApiUrl[0]) {
-        client_print(id, print_chat, "[KTP HLTV] HLTV not configured for this server.");
+    if (!g_hltvApiUrl[0] || g_hltvPort == 0) {
+        client_print(id, print_chat, "[KTP HLTV] HLTV not configured for this server (hltv_api_url or hltv_port missing).");
+        return PLUGIN_HANDLED;
+    }
+
+    if (g_curlHeaders == SList_Empty) {
+        client_print(id, print_chat, "[KTP HLTV] HLTV restart unavailable: hltv_api_key not configured.");
         return PLUGIN_HANDLED;
     }
 
@@ -492,15 +574,42 @@ public cmd_hltv_restart(id) {
     get_user_name(id, adminName, charsmax(adminName));
     get_user_authid(id, adminAuth, charsmax(adminAuth));
 
-    log_amx("[KTP HLTV] Admin %s <%s> requested HLTV restart (port %d)", adminName, adminAuth, g_hltvPort);
+    new now = get_systime();
+    if (g_lastRestartSent && now - g_lastRestartSent < RESTART_COOLDOWN) {
+        client_print(id, print_chat, "[KTP HLTV] HLTV was restarted %d s ago; wait %d s before restarting again.",
+            now - g_lastRestartSent, RESTART_COOLDOWN - (now - g_lastRestartSent));
+        log_amx("[KTP HLTV] Admin %s <%s> HLTV restart refused: cooldown (port %d)", adminName, adminAuth, g_hltvPort);
+        return PLUGIN_HANDLED;
+    }
+
+    new bool:matchActive = ktp_is_match_active() != 0;
+    if (matchActive) {
+        new bool:armed = confirmed && equal(g_confirmAuth, adminAuth) && now <= g_confirmExpires;
+        if (!armed) {
+            copy(g_confirmAuth, charsmax(g_confirmAuth), adminAuth);
+            g_confirmExpires = now + RESTART_CONFIRM_WINDOW;
+            client_print(id, print_chat,
+                "[KTP HLTV] A match is active: restarting HLTV drops every viewer and splits the demo. Type .hltvrestart confirm within %d s to proceed.",
+                RESTART_CONFIRM_WINDOW);
+            log_amx("[KTP HLTV] Admin %s <%s> HLTV restart during an active match awaiting confirm (port %d)",
+                adminName, adminAuth, g_hltvPort);
+            return PLUGIN_HANDLED;
+        }
+    }
+    g_confirmAuth[0] = EOS;
+    g_confirmExpires = 0;
+
+    log_amx("[KTP HLTV] Admin %s <%s> requested HLTV restart (port %d, match_active=%d)",
+        adminName, adminAuth, g_hltvPort, matchActive);
 
     new description[256];
     formatex(description, charsmax(description),
-        "**Admin:** %s (`%s`)^n**HLTV Port:** %d",
-        adminName, adminAuth, g_hltvPort);
+        "**Admin:** %s (`%s`)^n**HLTV Port:** %d^n**Match active:** %s",
+        adminName, adminAuth, g_hltvPort, matchActive ? "yes (confirmed)" : "no");
     ktp_discord_send_embed_audit("<:KTP:1002382703020212245> HLTV Restart", description, KTP_DISCORD_COLOR_ORANGE);
 
     client_print(id, print_chat, "[KTP HLTV] Restarting HLTV on port %d...", g_hltvPort);
+    g_lastRestartSent = now;
     send_hltv_restart(id);
 
     return PLUGIN_HANDLED;
@@ -537,30 +646,33 @@ stock send_hltv_restart(requesterId = 0) {
     data[0] = requesterId;
     if (requesterId > 0)
         get_user_authid(requesterId, data[1], sizeof(data) - 2);
+    g_requestsInFlight++;
     curl_easy_perform(curl, "hltv_restart_callback", data, sizeof(data));
 }
 
 public hltv_restart_callback(CURL:curl, CURLcode:code, const data[]) {
+    if (g_requestsInFlight > 0)
+        g_requestsInFlight--;
+
     new requesterId = data[0];
     new bool:success = true;
 
+    // One result line per request, paired with the request line and the audit embed by requester and port.
     if (code != CURLE_OK) {
         new error[128];
         curl_easy_strerror(code, error, charsmax(error));
-        log_amx("[KTP HLTV] Restart failed: code=%d error='%s'", _:code, error);
         curl_easy_cleanup(curl);
+        log_amx("[KTP HLTV] HLTV restart result=curl_error port=%d requester=%s curl=%d error='%s'",
+            g_hltvPort, data[1], _:code, error);
         success = false;
     } else {
         new httpCode;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, httpCode);
         curl_easy_cleanup(curl);
 
-        if (httpCode < 200 || httpCode >= 300) {
-            log_amx("[KTP HLTV] Restart failed: HTTP %d (port %d)", httpCode, g_hltvPort);
-            success = false;
-        } else {
-            log_amx("[KTP HLTV] HLTV restart successful (port %d, HTTP %d)", g_hltvPort, httpCode);
-        }
+        success = (httpCode >= 200 && httpCode < 300);
+        log_amx("[KTP HLTV] HLTV restart result=%s port=%d requester=%s http=%d",
+            success ? "ok" : "http_error", g_hltvPort, data[1], httpCode);
     }
 
     if (requesterId > 0 && requesterId <= MAX_PLAYERS && is_user_connected(requesterId)) {

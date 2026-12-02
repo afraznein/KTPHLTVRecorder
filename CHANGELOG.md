@@ -52,6 +52,48 @@ Further corrections, all verified against source:
 - Repo `CLAUDE.md` listed one of the two CI workflows; added `config-tests.yml`
   and the `tests/` tree.
 
+## [1.9.0] - 2026-12-02
+
+### Added
+
+- **`.hltvrestart` asks for confirmation during a match.** While `ktp_is_match_active()`
+  is true, the first `.hltvrestart` only arms a 10 s window; the same admin must send
+  `.hltvrestart confirm` inside it. A restart drops every HLTV viewer and splits the
+  demo mid-half, so one mistyped command should not do that. Restarts are also at least
+  30 s apart. The native is filtered optional, so the plugin still loads without
+  KTPMatchHandler (no match can be active then). Every restart sent still posts the
+  audit embed, which now says whether a match was active.
+- **One result line per restart.** `HLTV restart result=<ok|http_error|curl_error>
+  port=<p> requester=<authid> http=<code>` (or `curl=<code> error='...'`). The embed
+  records the request; this line records what happened. No second embed.
+
+### Fixed
+
+- **A missing or invalid `hltv_port` no longer means Atlanta 1.** The default was 27020,
+  ATL1's proxy, so an instance with no line, a typo, or an unedited template restarted
+  and health-checked ATL1 and told the renamer its windows were ATL1's. The port is now
+  `0` (not configured): logged with `log_amx` at load, written as `hltv_port=0` in the
+  window lines, and refused by `.hltvrestart` and the health check.
+- **No API key, no false "recording" claim.** With `hltv_api_url`, `hltv_api_key` or
+  `hltv_port` unset, match-start chat says the recording status was not checked
+  instead of announcing a demo name, and `.hltvrestart` refuses with
+  "hltv_api_key not configured" instead of sending an unauthenticated request.
+- **The `/state` health check waits 10 s, not 5 s.** The API may run an rcon `status`,
+  poll the journal and check systemd before answering; 5 s could time out on a busy
+  data server and warn every player that the API was unreachable.
+- **Config reload matches what the log says.** `load_config` resets every key before
+  reading, so a deleted line no longer keeps its old value across map changes. A changed
+  `hltv_api_key` rebuilds the request headers only when no request is in flight, and the
+  log says whether it rebuilt or kept the old headers.
+- **An unexpected half logs as `half=unknown<N>`.** Anything outside 1, 2 and 101+ used
+  to become `h0` or `ot-97` in the renamer's contract line.
+
+### Documentation
+
+- `CLAUDE.md`: the reason `recording: false` is weak evidence is rewritten against the
+  current API, which now triggers `status` itself; the key-rotation note describes the
+  per-map reload.
+
 ## [1.8.0] - 2026-11-25
 
 ### Added
