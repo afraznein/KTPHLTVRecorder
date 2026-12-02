@@ -6,6 +6,8 @@ All notable changes to KTPHLTVRecorder will be documented in this file.
 
 ### Documentation
 
+Refreshed the vendored `include/ktp_matchhandler.inc` from KTPMatchHandler `main` again: comment-only (the `abandoned_ot` reason and the "2nd half abandoned" wording), forward signatures unchanged, no version bump.
+
 Re-synced the vendored `include/ktp_matchhandler.inc` with KTPMatchHandler 0.10.189,
 which also fires `ktp_match_aborted` when a pending second half is abandoned
 (`reason=abandoned` / `abandoned_pending`). The forward signature is unchanged, so
