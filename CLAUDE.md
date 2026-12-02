@@ -50,11 +50,16 @@ hltv_friendly = <UPPER-alias>     ; e.g. ATL1 — drives chat demo glob + portal
 port it holds is where `.hltvrestart` and the health check land, so a config cloned
 across a region restarts and reports on someone else's proxy — mid-broadcast, with
 no error anywhere. Every Dallas instance once shipped pointed at Atlanta 1. Validate
-the pairing per instance; never per template.
+the pairing per instance; never per template. Since 1.9.0 a missing or invalid
+`hltv_port` is `0` (not configured), logged at load and in every window line, and
+`.hltvrestart` and the health check refuse it; the old fallback to 27020 aimed at Atlanta 1.
 
-🔑 **Rotating `hltv_api_key` takes two nightlies, in this order.** This file is read
-once at `plugin_init`, so a new key only reaches the plugin at the next game-server
-restart. Teach the API to accept the old key *or* the new one first, then write the
+🔑 **Rotating `hltv_api_key` takes two nightlies, in this order.** This file is re-read
+at every `plugin_init` (each map change in extension mode), and every key is reset
+first, so a deleted line does not keep its old value. A changed key rebuilds the
+request headers only when no API request is in flight; otherwise the log says the old
+headers are kept until the next map change. Plan the rotation as if the key reaches
+the plugin at the next game-server restart. Teach the API to accept the old key *or* the new one first, then write the
 new value to every instance's config, let the nightly restarts activate both sides,
 and only then drop the old key. The failure mode is not opening that window — it is
 forgetting to close it.
@@ -77,7 +82,7 @@ The plugin's job per match:
 
 The `MATCH_WINDOW_*` lines are the renamer's input contract — emitted regardless of `hltv_enabled`, format must stay stable (renamer parses with regexes; matchtype regex is lowercase-only). The contract is **not** that a line appears once: `ktp_match_start` can double-fire for h1, seconds or minutes apart with distinct `wall_time` values, so anything consuming these lines has to be idempotent on `(port, match_id, half)`. The renamer already is; a new consumer that assumes uniqueness will silently mis-close windows.
 
-⚠️ **`recording: false` from `/state` is not evidence that HLTV is idle.** The API answers by scraping the proxy's recent journal for HLTV's `Recording to <file>, Length` line, and HLTV emits that line **only in response to an rcon `status`** — nothing produces it periodically. On a quiet server every match running longer than the scrape window therefore looks idle, which is exactly why this check is warn-only and why its warnings have been fleet-wide false positives while demos were physically growing. Trust it only when something has just triggered a `status`; never wire recovery logic to it.
+⚠️ **`recording: false` from `/state` is weak evidence, so the check stays warn-only.** HLTV writes its `Recording to <file>, Length` line only in answer to an rcon `status`. The API now sends that `status` itself on every `/state` call and polls the journal for a fresh line (`_parse_state` in `KTPInfrastructure` `scripts/hltv-api.py.example`; `STATE_TRIGGER_MAX_WAIT` 1.5 s), so a reading is fresh in the common case. It can still miss: under journald load the fresh line may not land inside the poll window, and the API then falls back to an older scan and reports `recording: false` while the demo grows on disk (seen fleet-wide on 2026-06-16, before the poll was added). The live `/home/hltvserver/hltv-api.py` is compared against the example in `KTPInfrastructure` `docs/LIVE_SCRIPT_INVENTORY.md` § hltv-api drift: the only code difference recorded is the empty-key fail-fast, so the status trigger is live. Never wire recovery logic to this field.
 
 ⚠️ **A green systemd unit is not a live proxy.** HLTV is fed its commands through a FIFO held open on stdin, which never reaches EOF — so a proxy that hits a fatal error prints its stop banner and then *parks* at the console prompt instead of exiting. systemd sees a healthy PID and `Restart=` never fires. This is the state where `/state` and recording are both dead while everything upstream reads fine, and `.hltvrestart` is the lever that resolves it.
 
@@ -89,7 +94,7 @@ HLTV writes `auto_<friendly>-<hltv_ts>-<map>.dem` segments; the renamer matches 
 Example: `ktp_1777070040-ATL1_h1-2604241856-dod_lennon5_b1.dem`. Match-type prefixes are lowercase (`ktp_`, `scrim_`, `12man_`, `draft_`, `ktpot_`, `draftot_`); halves `h1`/`h2`, OT rounds `ot1`+. The 4 AM ET organizer then sorts renamed demos into per-friendly portal directories.
 
 ## Admin Commands
-- **`.hltvrestart`** — restart paired HLTV instance via the API (ADMIN_RCON, sends Discord audit notification). Useful when HLTV disconnects or gets stuck.
+- **`.hltvrestart`** — restart paired HLTV instance via the API (ADMIN_RCON, Discord audit for every restart sent, one `HLTV restart result=` log line per request). During an active match (`ktp_is_match_active()`) it needs `.hltvrestart confirm` from the same admin within 10 s; restarts are at least 30 s apart. Refuses without `hltv_api_key` or `hltv_port`. Useful when HLTV disconnects or gets stuck.
 
 ## Server Deployment
 Deploy compiled plugin to production servers using Python/Paramiko (preferred over shell SSH).
