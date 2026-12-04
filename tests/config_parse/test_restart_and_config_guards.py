@@ -47,8 +47,10 @@ def test_load_config_resets_before_reading() -> None:
 def test_headers_rebuild_only_with_nothing_in_flight() -> None:
     body = _body("stock init_curl_headers()")
     assert body.index("g_requestsInFlight > 0") < body.index("curl_slist_free_all(")
-    for cb in ("public hltv_health_check_callback(", "public hltv_restart_callback("):
+    for cb in ("public hltv_health_check_callback(", "public hltv_restart_callback(",
+               "public hltv_status_callback("):
         assert "g_requestsInFlight--" in _body(cb), cb
+    # One increment per sender: the shared /state request and the restart.
     assert SOURCE.count("g_requestsInFlight++;") == 2
 
 
@@ -62,7 +64,7 @@ def test_unconfigured_health_check_promises_nothing() -> None:
 
 def test_state_timeout_covers_the_api_worst_case() -> None:
     assert _define("STATE_TIMEOUT") >= 10
-    assert "CURLOPT_TIMEOUT, STATE_TIMEOUT" in _body("stock request_hltv_health_check()")
+    assert "CURLOPT_TIMEOUT, STATE_TIMEOUT" in _body("stock bool:send_state_request(")
 
 
 def test_half_string_marks_unexpected_halves() -> None:
