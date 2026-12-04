@@ -95,6 +95,9 @@ Example: `ktp_1777070040-ATL1_h1-2604241856-dod_lennon5_b1.dem`. Match-type pref
 
 ## Admin Commands
 - **`.hltvrestart`** — restart paired HLTV instance via the API (ADMIN_RCON, Discord audit for every restart sent, one `HLTV restart result=` log line per request). During an active match (`ktp_is_match_active()`) it needs `.hltvrestart confirm` from the same admin within 10 s; restarts are at least 30 s apart. Refuses without `hltv_api_key` or `hltv_port`. Useful when HLTV disconnects or gets stuck.
+- **`.hltvstatus`** / console `amx_hltvstatus` — run the match-start `/state` check now (ADMIN_RCON). Same request function as the match-start check, so it tests exactly that path. Replies with the API origin, curl code / HTTP status, process and recording state; one `HLTV status result=` log line per request. Read-only on the HLTV side: it never restarts anything.
+
+⚠️ **An `https://` `hltv_api_url` needs KTPAmxxCurl 1.3.18-ktp+ on that instance.** The plugin sets `VERIFYPEER 1` / `VERIFYHOST 2` explicitly (libcurl's defaults, so no behaviour change on any module), and 1.3.17 has no CA bundle, so every HTTPS call there fails with curl code 77. Never "fix" that with `VERIFYPEER 0`: the request carries `X-Auth-Key`. `.hltvstatus` is how to check an instance after the URL changes.
 
 ## Server Deployment
 A new build is staged as `KTPHLTVRecorder.amxx.new` in each instance's plugins dir

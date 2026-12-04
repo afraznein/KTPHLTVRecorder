@@ -54,6 +54,61 @@ Further corrections, all verified against source:
 - Repo `CLAUDE.md` listed one of the two CI workflows; added `config-tests.yml`
   and the `tests/` tree.
 
+## [1.10.0] - 2026-12-03
+
+### Added
+
+- **`.hltvstatus` admin command** (and `/hltvstatus`, `say_team` forms, and console
+  `amx_hltvstatus`; all ADMIN_RCON). Runs the match-start `/state` check on demand,
+  through the same request function, and replies to the caller with the API origin
+  (`scheme://host[:port]`), the curl code or HTTP status, and whether the proxy is
+  running and recording. One `[KTP HLTV] HLTV status result=<ok|http_error|curl_error>
+  port=… requester=… api=… curl=… http=… process_running=… recording=… api_error=…`
+  line per request, written before the requester check so it is logged even if the
+  requester has left; `result=not_configured` or `not_sent` when no request went out.
+  The reply re-checks the requester's authid across the curl callback, as
+  `.hltvrestart` does. Until now the first real test of a URL, key, certificate or
+  proxy change was a live match start.
+- **`CONFIG_LOAD` log line.** The config is re-read at every map change, but the
+  loaded URL only ever reached `server_print`. One
+  `CONFIG_LOAD api_url=<origin> port=<p> friendly=<f> enabled=<n> key=<set|unset>`
+  line now goes to the amxx log whenever that set of values changes (not on every
+  map). The key, and any path or userinfo in the URL, are never logged.
+
+### Changed
+
+- **The match-start check names an HTTP refusal.** A non-2xx reply used to print
+  "HLTV API unreachable" and log `code=0` (the curl code, which is 0 for any HTTP
+  answer), so a wrong key (401), an address off the allow list (403) and a dead data
+  server all read the same. It now prints "HLTV API refused the request (HTTP n)" and
+  logs `/state refused at match start (port p, code=0, http=n)`. A curl failure still
+  logs `/state unreachable … code=n`. The "up but not recording" log line also
+  carries `api_error=<0|1>`: the API answers 200 with an `error` key when its journal
+  scan timed out, which is weak evidence of not recording. Chat for that case is
+  unchanged.
+- **TLS verification is stated, not inherited.** Every request (`/state` and
+  `/restart`) goes through `ktp_curl_tls()`, which sets `CURLOPT_SSL_VERIFYPEER 1` and
+  `CURLOPT_SSL_VERIFYHOST 2`, the same helper KTPMatchHandler 0.10.192 uses. These are
+  libcurl's defaults, and KTPAmxxCurl 1.4.0's `Curl` class starts with verification on
+  and re-applies the same default bundle on a `VERIFYPEER 1`, so this changes nothing on
+  1.3.17 or 1.4.0. An `https://` `hltv_api_url` still needs KTPAmxxCurl 1.3.18-ktp or
+  later on that instance; on 1.3.17 it fails with curl code 77 exactly as before.
+- The `/state` request moved into `send_state_request()`, shared by the match-start
+  check and `.hltvstatus`, and the reply parsing into `read_state_reply()`. Same URL,
+  headers, method and 10 s timeout.
+
+### Tests
+
+- `tests/config_parse/test_hltvstatus_and_tls.py`: registration and ADMIN_RCON on all
+  five command forms, access checked before anything is sent, an unconfigured API
+  refused before sending, one shared `/state` request, one result line carrying curl
+  and HTTP codes, the requester re-check before any reply, every `curl_easy_init()`
+  handle passes through `ktp_curl_tls()` before its perform and nothing else sets
+  verification, the HTTP status in the match-start refusal, and `CONFIG_LOAD` never
+  formatting the key.
+- `test_restart_and_config_guards.py`: the in-flight counter check now covers the
+  status callback, and the timeout check reads the shared request function.
+
 ## [1.9.0] - 2026-12-02
 
 ### Added

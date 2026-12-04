@@ -1,9 +1,9 @@
-/* KTP HLTV Recorder v1.9.0
+/* KTP HLTV Recorder v1.10.0
  * Match window logger (Phase F+A architecture)
  *
  * AUTHOR: Nein_
- * VERSION: 1.9.0
- * DATE: 2026-12-02
+ * VERSION: 1.10.0
+ * DATE: 2026-12-03
  *
  * DESCRIPTION:
  * In v1.7.0 the recording-control responsibility moves from this plugin to
@@ -22,6 +22,8 @@
  *     `<matchtype>_<match_id>-<UPPER_FRIENDLY>_<half>-<hltv_ts>-<map>.dem`
  *     (the same format build_expected_demo_glob announces in chat).
  *   - Provides the `.hltvrestart` admin command (unchanged from v1.6.0).
+ *   - Provides `.hltvstatus` / amx_hltvstatus (v1.10.0): the match-start /state
+ *     check on demand, result to the caller and one log line.
  *
  * What this plugin no longer does (intentional):
  *   - Issuing `record` / `stoprecording` HTTP commands. Per the 2026-04-29
@@ -69,6 +71,10 @@
  * reads these from each game server's amxx log via paramiko-tail.
  *
  * CHANGELOG (most recent first; full history in CHANGELOG.md):
+ *   v1.10.0 (2026-12-03): .hltvstatus / amx_hltvstatus runs the /state check on
+ *     demand. The match-start check logs the HTTP status of a refusal. A changed
+ *     config logs one CONFIG_LOAD line. Every request sets VERIFYPEER 1 and
+ *     VERIFYHOST 2 explicitly (libcurl's defaults, so no behaviour change).
  *   v1.9.0 (2026-12-02): hltv_port has no default (0 = not configured);
  *     .hltvrestart needs `confirm` within 10s during a match, has a 30s
  *     cooldown, refuses without an API key, and logs one result line. The
@@ -105,11 +111,12 @@
 #include <ktp_version_reporter>
 
 #define PLUGIN_NAME    "KTP HLTV Recorder"
-#define PLUGIN_VERSION "1.9.0"
+#define PLUGIN_VERSION "1.10.0"
 #define PLUGIN_AUTHOR  "Nein_"
 
-// Admin flag for HLTV restart command
+// Admin flag for HLTV restart and status commands
 #define ADMIN_HLTVRESTART ADMIN_RCON
+#define ADMIN_HLTVSTATUS  ADMIN_RCON
 
 // Seconds. A restart cuts every HLTV viewer and splits the demo mid-half.
 #define RESTART_CONFIRM_WINDOW 10
@@ -154,6 +161,9 @@ new g_lastRestartSent;
 new g_requestsInFlight;
 new g_headerKey[64];      // the key g_curlHeaders was built from
 
+// Last CONFIG_LOAD line written, so an unchanged reload at each map change logs nothing.
+new g_lastConfigLine[256];
+
 // Pending context for the async match-start health-check callback. Set in
 // ktp_match_start, read in hltv_health_check_callback. One match in flight at
 // a time on a given server, so a single global set is fine.
@@ -183,6 +193,13 @@ public plugin_init() {
     register_clcmd("say_team .hltvrestart confirm", "cmd_hltv_restart_confirm");
     register_clcmd("say /hltvrestart confirm", "cmd_hltv_restart_confirm");
     register_clcmd("say_team /hltvrestart confirm", "cmd_hltv_restart_confirm");
+
+    register_clcmd("say .hltvstatus", "cmd_hltv_status");
+    register_clcmd("say_team .hltvstatus", "cmd_hltv_status");
+    register_clcmd("say /hltvstatus", "cmd_hltv_status");
+    register_clcmd("say_team /hltvstatus", "cmd_hltv_status");
+    register_concmd("amx_hltvstatus", "cmd_hltv_status_console", ADMIN_HLTVSTATUS,
+        "- run the HLTV /state check for this server's paired proxy");
 }
 
 public plugin_natives() {
@@ -233,6 +250,28 @@ stock init_curl_headers() {
     formatex(authHeader, charsmax(authHeader), "X-Auth-Key: %s", g_hltvApiKey);
     g_curlHeaders = curl_slist_append(g_curlHeaders, authHeader);
     log_amx("[KTP HLTV] API headers built from the current hltv_api_key");
+}
+
+// Every request carries X-Auth-Key, so the peer must prove its name. These are libcurl's
+// defaults; set here so an https URL never depends on what the module inherits.
+stock ktp_curl_tls(CURL:curl) {
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2);
+}
+
+// scheme://host[:port] of a URL, without path or userinfo, for logs and replies.
+stock url_origin(const url[], output[], maxlen) {
+    new sep = contain(url, "://");
+    new schemeLen = (sep == -1) ? 0 : sep + 3;
+    new hostStart = schemeLen, hostEnd = schemeLen;
+    while (url[hostEnd] && url[hostEnd] != '/' && url[hostEnd] != '?' && url[hostEnd] != '#') {
+        if (url[hostEnd] == '@')
+            hostStart = hostEnd + 1;
+        hostEnd++;
+    }
+    new used = copy(output, min(schemeLen, maxlen), url);
+    if (used < maxlen)
+        copy(output[used], min(hostEnd - hostStart, maxlen - used), url[hostStart]);
 }
 
 // ============================================================================
@@ -385,66 +424,87 @@ stock request_hltv_health_check() {
         return;
     }
 
+    if (!send_state_request("hltv_health_check_callback")) {
+        client_print(0, print_chat, "[KTP] HLTV %s: recording status not checked", g_pendingHalfStr);
+    }
+}
+
+// The one /state request, shared by the match-start check and .hltvstatus so the
+// command tests exactly what a match start will do. Caller checks the config first.
+stock bool:send_state_request(const callback[], const data[] = {0}, dataLen = 0) {
     new url[256];
     formatex(url, charsmax(url), "%s/hltv/%d/state", g_hltvApiUrl, g_hltvPort);
 
     new CURL:curl = curl_easy_init();
     if (!curl) {
         log_amx("[KTP HLTV] ERROR: curl_easy_init() failed for /state");
-        client_print(0, print_chat, "[KTP] HLTV %s: recording status not checked", g_pendingHalfStr);
-        return;
+        return false;
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, g_curlHeaders);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, STATE_TIMEOUT);
+    ktp_curl_tls(curl);
 
     g_requestsInFlight++;
-    curl_easy_perform(curl, "hltv_health_check_callback");
+    if (dataLen > 0)
+        curl_easy_perform(curl, callback, data, dataLen);
+    else
+        curl_easy_perform(curl, callback);
+    return true;
+}
+
+// Reads a /state reply. Returns the HTTP status (0 on a curl error) and fills the flags.
+stock read_state_reply(CURL:curl, CURLcode:code, &bool:processRunning, &bool:recording, &bool:apiError) {
+    processRunning = false;
+    recording = false;
+    apiError = false;
+    if (code != CURLE_OK)
+        return 0;
+
+    new httpCode;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, httpCode);
+    if (httpCode < 200 || httpCode >= 300)
+        return httpCode;
+
+    new body[512];
+    curl_get_response_body(curl, body, charsmax(body));
+
+    // Naive substring parse — JSON is small and well-formed (see
+    // hltv-api.py _parse_state). Match both space and no-space JSON
+    // serializations to be defensive across module versions.
+    // "already_recording_warning" doesn't false-match "recording":
+    // the chars between "recording" and ":" differ.
+    processRunning = contain(body, "^"process_running^": true") != -1 ||
+                     contain(body, "^"process_running^":true") != -1;
+    recording = contain(body, "^"recording^": true") != -1 ||
+                contain(body, "^"recording^":true") != -1;
+    // The API answers 200 with an "error" key when its journal scan timed out.
+    apiError = contain(body, "^"error^"") != -1;
+    return httpCode;
 }
 
 public hltv_health_check_callback(CURL:curl, CURLcode:code) {
     if (g_requestsInFlight > 0)
         g_requestsInFlight--;
 
-    new bool:reachable = false;
-    new bool:processRunning = false;
-    new bool:recording = false;
-    new body[512];
-    body[0] = EOS;
-
-    if (code == CURLE_OK) {
-        new httpCode;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, httpCode);
-
-        if (httpCode >= 200 && httpCode < 300) {
-            curl_get_response_body(curl, body, charsmax(body));
-            reachable = true;
-
-            // Naive substring parse — JSON is small and well-formed (see
-            // hltv-api.py _parse_state). Match both space and no-space JSON
-            // serializations to be defensive across module versions.
-            // "already_recording_warning" doesn't false-match "recording":
-            // the chars between "recording" and ":" differ.
-            if (contain(body, "^"process_running^": true") != -1 ||
-                contain(body, "^"process_running^":true") != -1) {
-                processRunning = true;
-            }
-            if (contain(body, "^"recording^": true") != -1 ||
-                contain(body, "^"recording^":true") != -1) {
-                recording = true;
-            }
-        }
-    }
-
+    new bool:processRunning, bool:recording, bool:apiError;
+    new httpCode = read_state_reply(curl, code, processRunning, recording, apiError);
     curl_easy_cleanup(curl);
 
-    if (!reachable) {
+    if (code != CURLE_OK) {
         client_print(0, print_chat,
             "[KTP] WARNING: HLTV API unreachable — recording status unknown for this match.");
         log_amx("[KTP HLTV] /state unreachable at match start (port %d, code=%d)",
                 g_hltvPort, _:code);
+    } else if (httpCode < 200 || httpCode >= 300) {
+        // 401 is a wrong key, 403 an address not on the allow list; neither is a dead server.
+        client_print(0, print_chat,
+            "[KTP] WARNING: HLTV API refused the request (HTTP %d) — recording status unknown for this match.",
+            httpCode);
+        log_amx("[KTP HLTV] /state refused at match start (port %d, code=%d, http=%d)",
+                g_hltvPort, _:code, httpCode);
     } else if (!processRunning) {
         client_print(0, print_chat,
             "[KTP] WARNING: HLTV %d is offline — this match may NOT be recorded.",
@@ -454,7 +514,7 @@ public hltv_health_check_callback(CURL:curl, CURLcode:code) {
         client_print(0, print_chat,
             "[KTP] WARNING: HLTV %d is up but not recording — match may be missing.",
             g_hltvPort);
-        log_amx("[KTP HLTV] HLTV up but not recording at match start (port %d)", g_hltvPort);
+        log_amx("[KTP HLTV] HLTV up but not recording at match start (port %d, api_error=%d)", g_hltvPort, apiError);
     } else {
         client_print(0, print_chat,
             "[KTP] HLTV %s recording: %s  (portal: https://fastdl.ktpdod.com%s)",
@@ -538,6 +598,21 @@ stock load_config() {
 
     server_print("[KTP HLTV] Config loaded: api=%s port=%d friendly=%s enabled=%d (recording driven by HLTV cfg)",
                  g_hltvApiUrl, g_hltvPort, g_hltvFriendly[0] ? g_hltvFriendly : "<unset>", g_hltvEnabled);
+    log_config_if_changed();
+}
+
+// One amxx-log line when the effective config changes, so a URL edit shows when it loaded.
+// Origin only: a path or userinfo in the URL never reaches the log, and neither does the key.
+stock log_config_if_changed() {
+    new origin[128], line[256];
+    url_origin(g_hltvApiUrl, origin, charsmax(origin));
+    formatex(line, charsmax(line), "api_url=%s port=%d friendly=%s enabled=%d key=%s",
+        origin[0] ? origin : "<unset>", g_hltvPort, g_hltvFriendly[0] ? g_hltvFriendly : "<unset>",
+        g_hltvEnabled, g_hltvApiKey[0] ? "set" : "unset");
+    if (equal(line, g_lastConfigLine))
+        return;
+    copy(g_lastConfigLine, charsmax(g_lastConfigLine), line);
+    log_amx("[KTP HLTV] CONFIG_LOAD %s", line);
 }
 
 // ============================================================================
@@ -635,6 +710,7 @@ stock send_hltv_restart(requesterId = 0) {
     curl_easy_setopt(curl, CURLOPT_POST, 1);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, 0);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30);
+    ktp_curl_tls(curl);
 
     log_amx("[KTP HLTV] Sending restart request to %s", url);
 
@@ -688,4 +764,116 @@ public hltv_restart_callback(CURL:curl, CURLcode:code, const data[]) {
             }
         }
     }
+}
+
+// ============================================================================
+// Admin Commands — .hltvstatus
+// ============================================================================
+// The match-start /state check on demand, so a URL, key, certificate or proxy
+// change can be tested per instance without starting a match.
+
+public cmd_hltv_status(id) {
+    if (!(get_user_flags(id) & ADMIN_HLTVSTATUS)) {
+        client_print(id, print_chat, "[KTP HLTV] You don't have permission to check HLTV status.");
+        return PLUGIN_HANDLED;
+    }
+    start_hltv_status(id, false);
+    return PLUGIN_HANDLED;
+}
+
+public cmd_hltv_status_console(id, level, cid) {
+    if (!cmd_access(id, level, cid, 1))
+        return PLUGIN_HANDLED;
+    start_hltv_status(id, true);
+    return PLUGIN_HANDLED;
+}
+
+stock start_hltv_status(id, bool:viaConsole) {
+    new origin[128], requester[35];
+    url_origin(g_hltvApiUrl, origin, charsmax(origin));
+    if (id > 0)
+        get_user_authid(id, requester, charsmax(requester));
+    else
+        copy(requester, charsmax(requester), "SERVER");
+
+    if (!g_hltvApiUrl[0] || g_hltvPort == 0 || g_curlHeaders == SList_Empty) {
+        status_reply(id, viaConsole, "[KTP HLTV] HLTV status not checked: api_url=%s api_key=%s hltv_port=%d",
+            g_hltvApiUrl[0] ? origin : "unset", g_curlHeaders != SList_Empty ? "set" : "unset", g_hltvPort);
+        log_amx("[KTP HLTV] HLTV status result=not_configured port=%d requester=%s api=%s key=%s",
+            g_hltvPort, requester, g_hltvApiUrl[0] ? origin : "unset", g_curlHeaders != SList_Empty ? "set" : "unset");
+        return;
+    }
+
+    // data[0] = slot, data[1] = reply via console, data[2..] = requester authid:
+    // the slot can change hands before the callback runs.
+    new data[37];
+    data[0] = id;
+    data[1] = viaConsole ? 1 : 0;
+    copy(data[2], sizeof(data) - 3, requester);
+
+    if (!send_state_request("hltv_status_callback", data, sizeof(data))) {
+        status_reply(id, viaConsole, "[KTP HLTV] HLTV status not checked: curl_easy_init failed");
+        log_amx("[KTP HLTV] HLTV status result=not_sent port=%d requester=%s api=%s", g_hltvPort, requester, origin);
+        return;
+    }
+    status_reply(id, viaConsole, "[KTP HLTV] Checking HLTV %d via %s ...", g_hltvPort, origin);
+}
+
+public hltv_status_callback(CURL:curl, CURLcode:code, const data[]) {
+    if (g_requestsInFlight > 0)
+        g_requestsInFlight--;
+
+    new bool:processRunning, bool:recording, bool:apiError;
+    new httpCode = read_state_reply(curl, code, processRunning, recording, apiError);
+    new error[96];
+    error[0] = EOS;
+    if (code != CURLE_OK)
+        curl_easy_strerror(code, error, charsmax(error));
+    curl_easy_cleanup(curl);
+
+    new origin[128];
+    url_origin(g_hltvApiUrl, origin, charsmax(origin));
+
+    new result[16];
+    if (code != CURLE_OK)
+        copy(result, charsmax(result), "curl_error");
+    else if (httpCode < 200 || httpCode >= 300)
+        copy(result, charsmax(result), "http_error");
+    else
+        copy(result, charsmax(result), "ok");
+
+    log_amx("[KTP HLTV] HLTV status result=%s port=%d requester=%s api=%s curl=%d http=%d process_running=%d recording=%d api_error=%d",
+        result, g_hltvPort, data[2], origin, _:code, httpCode, processRunning, recording, apiError);
+
+    new id = data[0];
+    if (id > 0) {
+        if (id > MAX_PLAYERS || !is_user_connected(id))
+            return;
+        new authid[35];
+        get_user_authid(id, authid, charsmax(authid));
+        if (!equal(authid, data[2]))
+            return;
+    }
+
+    new bool:viaConsole = data[1] != 0;
+    if (code != CURLE_OK) {
+        status_reply(id, viaConsole, "[KTP HLTV] HLTV %d via %s: curl error %d (%s)", g_hltvPort, origin, _:code, error);
+    } else if (httpCode < 200 || httpCode >= 300) {
+        status_reply(id, viaConsole, "[KTP HLTV] HLTV %d via %s: HTTP %d", g_hltvPort, origin, httpCode);
+    } else {
+        status_reply(id, viaConsole, "[KTP HLTV] HLTV %d via %s: HTTP %d, process %s, %s%s",
+            g_hltvPort, origin, httpCode, processRunning ? "running" : "NOT running",
+            recording ? "recording" : "NOT recording", apiError ? " (API reported an error; status may be stale)" : "");
+    }
+}
+
+stock status_reply(id, bool:viaConsole, const fmt[], any:...) {
+    new msg[192];
+    vformat(msg, charsmax(msg), fmt, 4);
+    if (id == 0)
+        server_print("%s", msg);
+    else if (viaConsole)
+        console_print(id, "%s", msg);
+    else
+        client_print(id, print_chat, "%s", msg);
 }
