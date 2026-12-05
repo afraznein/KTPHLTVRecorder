@@ -1,6 +1,6 @@
 # KTPHLTVRecorder
 
-**Version 1.10.0** - Match-window logger for the always-on HLTV recording pipeline.
+**Version 1.10.1** - Match-window logger for the always-on HLTV recording pipeline.
 
 ## Overview
 
