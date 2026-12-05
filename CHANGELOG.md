@@ -4,6 +4,23 @@ All notable changes to KTPHLTVRecorder will be documented in this file.
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-05
+
+### Fixed
+
+**A curl request that did not start stranded the plugin's state.** Since amxxcurl
+1.3.19, `curl_easy_perform` returns non-zero when a transfer did not start, and the
+completion callback then never fires. Both senders ignored the return. The `/state`
+request (match-start check and `.hltvstatus`) and the `.hltvrestart` request both
+leaked the handle and left `g_requestsInFlight` raised, and while that counter is
+above zero `init_curl_headers` refuses to rebuild the headers on later map changes.
+`.hltvrestart` also started its cooldown for a request that never went out. Now a
+non-zero return frees the handle, lowers the counter and logs the code. The
+match-start check falls back to "recording status not checked", `.hltvstatus` says
+the request was not sent, and `.hltvrestart` tells the admin, logs
+`result=not_started` and leaves the cooldown unset. On amxxcurl before 1.3.19
+`curl_easy_perform` always returns 0, so nothing changes there.
+
 ### Documentation
 
 Refreshed the vendored `include/ktp_matchhandler.inc` from KTPMatchHandler `main` again: comment-only (the `abandoned_ot` reason and the "2nd half abandoned" wording), forward signatures unchanged, no version bump.
