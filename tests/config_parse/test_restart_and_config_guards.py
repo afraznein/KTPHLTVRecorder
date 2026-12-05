@@ -97,9 +97,16 @@ def test_restart_has_a_cooldown() -> None:
     assert body.index("now - g_lastRestartSent < RESTART_COOLDOWN") < body.index("send_hltv_restart(id)")
 
 
-def test_confirm_form_is_registered_for_quoted_chat() -> None:
+def test_confirm_is_one_word_for_every_chat_prefix() -> None:
     for prefix in ("say .", "say_team .", "say /", "say_team /"):
-        assert f'register_clcmd("{prefix}hltvrestart confirm", "cmd_hltv_restart_confirm");' in SOURCE
+        assert f'register_clcmd("{prefix}hltvconfirm", "cmd_hltv_restart_confirm");' in SOURCE
+
+
+def test_confirm_with_nothing_pending_sends_nothing() -> None:
+    body = _body("public cmd_hltv_restart_confirm(")
+    guard = body.index("!equal(g_confirmAuth, auth) || get_systime() > g_confirmExpires")
+    refuse = body.index("return PLUGIN_HANDLED;", guard)
+    assert guard < refuse < body.rindex("handle_hltv_restart(id, true)")
 
 
 def test_match_active_native_is_optional() -> None:

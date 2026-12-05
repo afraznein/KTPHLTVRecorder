@@ -4,6 +4,31 @@ All notable changes to KTPHLTVRecorder will be documented in this file.
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-05
+
+### Fixed
+
+**The `.hltvrestart` confirm could not be typed in chat.** It was registered as
+`say .hltvrestart confirm`. AMXX keeps only the first word after `say` when it
+registers a chat command, and a chat line reaches the server as one quoted argument,
+so `.hltvrestart confirm` from chat never matched and a restart during a match was
+impossible from chat. The confirm is now one word, `.hltvconfirm` (or `/hltvconfirm`,
+`say` and `say_team`), and the prompt says so. It answers only a prompt the same
+admin was given in the last 10 s; with nothing pending it says so and sends nothing.
+The unquoted console form `say .hltvrestart confirm` still works.
+
+**The demo name announced in chat never matched a real file.** The match id already
+ends in `-<FRIENDLY>` (KTPMatchHandler bakes the short hostname in), and the renamer
+does not append it twice; the chat glob did, giving `ktp_<ts>-ATL1-ATL1_h1-*.dem`.
+The renamer also writes a half marker only for `h1`/`h2`, while chat announced
+`_ot1`. Chat now applies the renamer's two rules at match start and match end, for
+example `ktp_1777070040-ATL1_h1-*.dem`.
+
+### Documentation
+
+The source header lists `abandoned_ot` among the `MATCH_WINDOW_CLOSE` reasons, and
+its config example no longer shows Atlanta 1's port and alias as values to copy.
+
 ### Documentation
 
 Refreshed the vendored `include/ktp_matchhandler.inc` from KTPMatchHandler `main` again: comment-only (the `abandoned_ot` reason and the "2nd half abandoned" wording), forward signatures unchanged, no version bump.
