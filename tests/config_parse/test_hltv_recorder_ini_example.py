@@ -18,12 +18,6 @@ CONFIG_PATH = REPO_ROOT / "documents" / "hltv_recorder.ini.example"
 
 REQUIRED_KEYS = {"hltv_enabled", "hltv_api_url", "hltv_api_key", "hltv_port"}
 
-# Production HLTV port range — `hltv_port` per server is in [27020, 27044].
-# Anything outside this range means the recorder will hit a non-HLTV port.
-HLTV_PORT_MIN = 27020
-HLTV_PORT_MAX = 27044
-
-
 def _parse_kv(path: Path) -> dict[str, str]:
     """Flat key=value parser. Comments are `;`. Lowercases keys."""
     out: dict[str, str] = {}
@@ -69,19 +63,32 @@ def test_hltv_enabled_is_zero_or_one(cfg):
     )
 
 
-def test_hltv_port_parses_to_valid_int(cfg):
+def check_no_copyable_pairing(cfg: dict[str, str]) -> None:
+    """The template must not carry a working port/alias pair.
+
+    A copy left unedited would otherwise be a valid, quiet config aimed at one
+    real proxy. The plugin reads the port with str_to_num and treats anything
+    outside 1024..65535 as not configured, so a non-numeric placeholder fails loud.
+    """
     raw = cfg.get("hltv_port", "")
-    try:
-        port = int(raw)
-    except ValueError:
-        pytest.fail(f"{CONFIG_PATH.name}: hltv_port={raw!r} must be an integer")
-    # Template ships with port 27020 — sanity-check it's in production range
-    # so a refactor that changes the example to a non-HLTV port (e.g.,
-    # accidentally puts the game-server port here) trips immediately.
-    assert HLTV_PORT_MIN <= port <= HLTV_PORT_MAX, (
-        f"{CONFIG_PATH.name}: hltv_port={port} outside production HLTV range "
-        f"[{HLTV_PORT_MIN}, {HLTV_PORT_MAX}]"
+    assert raw, f"{CONFIG_PATH.name}: hltv_port must be present as a placeholder"
+    assert not raw.isdigit(), (
+        f"{CONFIG_PATH.name}: hltv_port={raw!r} is a real port; ship a placeholder the plugin rejects"
     )
+    assert "hltv_friendly" not in cfg, (
+        f"{CONFIG_PATH.name}: hltv_friendly={cfg['hltv_friendly']!r} is set; ship it commented out"
+    )
+
+
+def test_template_ships_no_working_port_or_alias(cfg):
+    check_no_copyable_pairing(cfg)
+
+
+def test_pairing_check_rejects_the_old_template():
+    for old in ({"hltv_port": "27020"},
+                {"hltv_port": "__SET_ME__", "hltv_friendly": "ATL1"}):
+        with pytest.raises(AssertionError):
+            check_no_copyable_pairing(old)
 
 
 def test_hltv_api_url_shape_when_set(cfg):
