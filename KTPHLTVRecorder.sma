@@ -1,4 +1,4 @@
-/* KTP HLTV Recorder v1.10.2
+/* KTP HLTV Recorder v1.10.3
  * Match window logger (Phase F+A architecture)
  *
  * AUTHOR: Nein_
@@ -71,6 +71,8 @@
  * reads these from each game server's amxx log via paramiko-tail.
  *
  * CHANGELOG (most recent first; full history in CHANGELOG.md):
+ *   v1.10.3 (2026-12-06): the .hltvrestart audit embed goes out only once the
+ *     restart request was accepted by curl.
  *   v1.10.2 (2026-12-05): the restart confirm is one word, .hltvconfirm, because
  *     a two-word chat command never matches. Chat demo names follow the renamer.
  *   v1.10.1 (2026-12-05): a curl request that did not start (non-zero
@@ -115,7 +117,7 @@
 #include <ktp_version_reporter>
 
 #define PLUGIN_NAME    "KTP HLTV Recorder"
-#define PLUGIN_VERSION "1.10.2"
+#define PLUGIN_VERSION "1.10.3"
 #define PLUGIN_AUTHOR  "Nein_"
 
 // Admin flag for HLTV restart and status commands
@@ -714,16 +716,17 @@ stock handle_hltv_restart(id, bool:confirmed) {
     log_amx("[KTP HLTV] Admin %s <%s> requested HLTV restart (port %d, match_active=%d)",
         adminName, adminAuth, g_hltvPort, matchActive);
 
+    client_print(id, print_chat, "[KTP HLTV] Restarting HLTV on port %d...", g_hltvPort);
+    // The cooldown and the audit embed are for a request that went out, not one curl refused.
+    if (!send_hltv_restart(id))
+        return PLUGIN_HANDLED;
+    g_lastRestartSent = now;
+
     new description[256];
     formatex(description, charsmax(description),
         "**Admin:** %s (`%s`)^n**HLTV Port:** %d^n**Match active:** %s",
         adminName, adminAuth, g_hltvPort, matchActive ? "yes (confirmed)" : "no");
     ktp_discord_send_embed_audit("<:KTP:1002382703020212245> HLTV Restart", description, KTP_DISCORD_COLOR_ORANGE);
-
-    client_print(id, print_chat, "[KTP HLTV] Restarting HLTV on port %d...", g_hltvPort);
-    // The cooldown starts only for a request that went out.
-    if (send_hltv_restart(id))
-        g_lastRestartSent = now;
 
     return PLUGIN_HANDLED;
 }

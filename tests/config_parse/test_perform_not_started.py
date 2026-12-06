@@ -47,10 +47,22 @@ def check_senders(source: str) -> None:
     assert source.count("curl_easy_perform(") == performs
 
 
+def _after_refused_send(body: str) -> str:
+    match = re.search(r"if \(!send_hltv_restart\(id\)\)\s*\n\s*return PLUGIN_HANDLED;", body)
+    assert match, "a refused restart request does not return before the cooldown and the embed"
+    return body[match.end():]
+
+
 def check_restart_cooldown(source: str) -> None:
     body = _body("stock handle_hltv_restart(", source)
-    assert re.search(r"if \(send_hltv_restart\(id\)\)\s*\n\s*g_lastRestartSent = now;", body)
     assert body.count("g_lastRestartSent = now;") == 1
+    assert "g_lastRestartSent = now;" in _after_refused_send(body)
+
+
+def check_restart_embed(source: str) -> None:
+    body = _body("stock handle_hltv_restart(", source)
+    assert body.count("ktp_discord_send_embed_audit(") == 1
+    assert "ktp_discord_send_embed_audit(" in _after_refused_send(body)
 
 
 def test_a_request_that_did_not_start_is_released() -> None:
@@ -61,9 +73,23 @@ def test_restart_cooldown_starts_only_for_a_sent_request() -> None:
     check_restart_cooldown(SOURCE)
 
 
+def test_restart_audit_embed_is_sent_only_for_a_sent_request() -> None:
+    check_restart_embed(SOURCE)
+
+
 def test_restart_not_started_is_logged_as_a_result_line() -> None:
     branch = _failure_branch(_body("stock bool:send_hltv_restart("))
     assert "HLTV restart result=not_started" in branch
+
+
+def _embed_first(source: str) -> str:
+    body = _body("stock handle_hltv_restart(", source)
+    start = body.index("    new description[256];")
+    end = body.index("\n", body.index("ktp_discord_send_embed_audit(")) + 1
+    embed = body[start:end]
+    anchor = '    client_print(id, print_chat, "[KTP HLTV] Restarting HLTV'
+    moved = body.replace("\n" + embed, "", 1).replace(anchor, embed + "\n" + anchor, 1)
+    return source.replace(body, moved, 1)
 
 
 def test_checks_reject_the_unfixed_shapes() -> None:
@@ -75,8 +101,10 @@ def test_checks_reject_the_unfixed_shapes() -> None:
             '    new ret = curl_easy_perform(curl, "hltv_restart_callback", data, sizeof(data));',
             '    curl_easy_perform(curl, "hltv_restart_callback", data, sizeof(data));\n    new ret = 0;', 1)),
         (check_restart_cooldown, SOURCE.replace(
-            "    if (send_hltv_restart(id))\n        g_lastRestartSent = now;",
+            "    if (!send_hltv_restart(id))\n        return PLUGIN_HANDLED;\n    g_lastRestartSent = now;",
             "    g_lastRestartSent = now;\n    send_hltv_restart(id);", 1)),
+        # The embed ahead of the request, as it shipped up to 1.10.2.
+        (check_restart_embed, _embed_first(SOURCE)),
     ]
     for check, mutated in mutations:
         assert mutated != SOURCE, "mutation did not apply"
