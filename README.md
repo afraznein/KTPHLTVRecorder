@@ -1,6 +1,6 @@
 # KTPHLTVRecorder
 
-**Version 1.10.0** - Match-window logger for the always-on HLTV recording pipeline.
+**Version 1.10.2** - Match-window logger for the always-on HLTV recording pipeline.
 
 ## Overview
 
@@ -12,7 +12,7 @@ Since v1.7.0, HLTV instances record **always-on** via their own config (`record 
 - 1:1 game server to HLTV pairing
 - **Match-start health check** - Async `GET /hltv/<port>/state`; warns in chat if HLTV is unreachable, offline, or not recording. Warn-only: it never restarts or recovers anything on its own. If `hltv_api_url`, `hltv_api_key` or `hltv_port` is unset the check is skipped and chat says the recording status was not checked; the boot-time log names what is missing. The request waits up to 10 s
 - **Recording announcements** - Verified match-start chat with the expected demo glob + portal URL; match-end chat pointing at the portal
-- **Admin HLTV restart command** - `.hltvrestart` or `/hltvrestart` to restart the paired HLTV instance (ADMIN_RCON; HTTP POST with X-Auth-Key, Discord audit of every restart sent, one `result=` log line per request). While a match is active it asks for `.hltvrestart confirm` within 10 s; restarts are at least 30 s apart; it refuses when `hltv_api_key` or `hltv_port` is not configured
+- **Admin HLTV restart command** - `.hltvrestart` or `/hltvrestart` to restart the paired HLTV instance (ADMIN_RCON; HTTP POST with X-Auth-Key, Discord audit of every restart sent, one `result=` log line per request). While a match is active it asks the same admin to type `.hltvconfirm` within 10 s; restarts are at least 30 s apart; it refuses when `hltv_api_key` or `hltv_port` is not configured
 - **Admin HLTV status command** - `.hltvstatus` or `/hltvstatus` in chat, `amx_hltvstatus` in the console or over rcon (ADMIN_RCON). Sends the same `GET /hltv/<port>/state` the match-start check sends and replies with the API origin (`scheme://host[:port]`), the curl code or HTTP status, and whether the proxy is running and recording. Writes one `HLTV status result=` line to the amxx log. Use it after any change to `hltv_api_url`, the key, the certificate or the proxy, instead of waiting for a match start. Over rcon only the "Checking..." line comes back; the result is in the server console and the log
 - **Config change log line** - when the effective config changes, one `CONFIG_LOAD api_url=<origin> port=<p> friendly=<f> enabled=<n> key=<set|unset>` line goes to the amxx log, so a URL edit shows when it loaded (the file is re-read at every map change). The key and any URL path or userinfo are never logged
 - **TLS** - every API request sets `CURLOPT_SSL_VERIFYPEER 1` and `CURLOPT_SSL_VERIFYHOST 2`. Those are libcurl's defaults, so this states the behaviour rather than changing it. An `https://` `hltv_api_url` needs KTPAmxxCurl 1.3.18-ktp or later (1.4.0-ktp in practice): older modules have no CA bundle and every HTTPS request fails with curl code 77
@@ -76,11 +76,11 @@ Each game server needs its own config with its paired HLTV port:
 
 HLTV records `auto_<friendly>-<hltv_ts>-<map>.dem` segments continuously (one per source-reconnect). The renamer matches segments to match windows and produces:
 
-`<matchtype>_<match_id>-<UPPER_FRIENDLY>_<half>-<hltv_ts>-<map>.dem`
+`<matchtype>_<match_id>[-<UPPER_FRIENDLY>][_h1|_h2]-<hltv_ts>-<map>.dem`
 
-e.g. `ktp_1777070040-ATL1_h1-2604241856-dod_lennon5_b1.dem`. Halves are `h1`/`h2`, overtime rounds `ot1`/`ot2`/... Match types are lowercase prefixes: `ktp_`, `scrim_`, `12man_`, `draft_`, `ktpot_`, `draftot_`.
+e.g. `ktp_1777070040-ATL1_h1-2604241856-dod_lennon5_b1.dem`, where the match id is `1777070040-ATL1`. KTPMatchHandler already ends the match id with the short hostname, so the renamer appends the friendly only when the match id does not already end in `-<FRIENDLY>`. Only `h1`/`h2` get a half marker; overtime rounds get none and are told apart by `<hltv_ts>`. Match types are lowercase prefixes: `ktp_`, `scrim_`, `12man_`, `draft_`, `ktpot_`, `draftot_`.
 
-The plugin can't predict `<hltv_ts>` at match start, so chat announces a glob keyed on the known parts (`<type>_<matchid>-<FRIENDLY>_<half>-*.dem`) plus the portal URL. The 4 AM ET organizer sorts renamed demos into per-friendly portal directories.
+The plugin can't predict `<hltv_ts>` at match start, so chat announces a glob built by the same two rules (`ktp_1777070040-ATL1_h1-*.dem`) plus the portal URL. The 4 AM ET organizer sorts renamed demos into per-friendly portal directories.
 
 ## How It Works
 
