@@ -4,6 +4,16 @@ All notable changes to KTPHLTVRecorder will be documented in this file.
 
 ## [Unreleased]
 
+## [1.10.3] - 2026-12-06
+
+### Fixed
+
+**The `.hltvrestart` audit embed was posted for a restart that never went out.**
+The embed was sent before the request, so when `curl_easy_init` or `curl_easy_perform`
+refused it, Discord still showed an HLTV restart that did not happen. The embed is now
+sent only after curl has accepted the request, the same point at which the cooldown
+starts. The log lines are unchanged, so a refused request is still recorded there.
+
 ## [1.10.2] - 2026-12-05
 
 ### Fixed
