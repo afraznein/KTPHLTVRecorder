@@ -111,7 +111,7 @@
 #include <ktp_version_reporter>
 
 #define PLUGIN_NAME    "KTP HLTV Recorder"
-#define PLUGIN_VERSION "1.10.0"
+#define PLUGIN_VERSION "1.10.1"
 #define PLUGIN_AUTHOR  "Nein_"
 
 // Admin flag for HLTV restart and status commands
@@ -448,11 +448,20 @@ stock bool:send_state_request(const callback[], const data[] = {0}, dataLen = 0)
     ktp_curl_tls(curl);
 
     g_requestsInFlight++;
-    if (dataLen > 0)
-        curl_easy_perform(curl, callback, data, dataLen);
-    else
-        curl_easy_perform(curl, callback);
+    new ret = (dataLen > 0) ? curl_easy_perform(curl, callback, data, dataLen) : curl_easy_perform(curl, callback);
+    if (ret != 0) {
+        // Not started, so the callback that would undo all this never runs.
+        release_unstarted_request(curl);
+        log_amx("[KTP HLTV] ERROR: /state request did not start (port %d, perform=%d)", g_hltvPort, ret);
+        return false;
+    }
     return true;
+}
+
+stock release_unstarted_request(CURL:curl) {
+    if (g_requestsInFlight > 0)
+        g_requestsInFlight--;
+    curl_easy_cleanup(curl);
 }
 
 // Reads a /state reply. Returns the HTTP status (0 on a curl error) and fills the flags.
@@ -684,16 +693,17 @@ stock handle_hltv_restart(id, bool:confirmed) {
     ktp_discord_send_embed_audit("<:KTP:1002382703020212245> HLTV Restart", description, KTP_DISCORD_COLOR_ORANGE);
 
     client_print(id, print_chat, "[KTP HLTV] Restarting HLTV on port %d...", g_hltvPort);
-    g_lastRestartSent = now;
-    send_hltv_restart(id);
+    // The cooldown starts only for a request that went out.
+    if (send_hltv_restart(id))
+        g_lastRestartSent = now;
 
     return PLUGIN_HANDLED;
 }
 
-stock send_hltv_restart(requesterId = 0) {
+stock bool:send_hltv_restart(requesterId = 0) {
     if (!g_hltvApiUrl[0]) {
         log_amx("[KTP HLTV] ERROR: hltv_api_url not configured");
-        return;
+        return false;
     }
 
     new url[256];
@@ -702,7 +712,7 @@ stock send_hltv_restart(requesterId = 0) {
     new CURL:curl = curl_easy_init();
     if (!curl) {
         log_amx("[KTP HLTV] ERROR: curl_easy_init() failed for restart");
-        return;
+        return false;
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
@@ -723,7 +733,16 @@ stock send_hltv_restart(requesterId = 0) {
     if (requesterId > 0)
         get_user_authid(requesterId, data[1], sizeof(data) - 2);
     g_requestsInFlight++;
-    curl_easy_perform(curl, "hltv_restart_callback", data, sizeof(data));
+    new ret = curl_easy_perform(curl, "hltv_restart_callback", data, sizeof(data));
+    if (ret != 0) {
+        release_unstarted_request(curl);
+        log_amx("[KTP HLTV] HLTV restart result=not_started port=%d requester=%s perform=%d",
+            g_hltvPort, data[1], ret);
+        if (requesterId > 0)
+            client_print(requesterId, print_chat, "[KTP HLTV] HLTV restart request could not be sent; see the server log.");
+        return false;
+    }
+    return true;
 }
 
 public hltv_restart_callback(CURL:curl, CURLcode:code, const data[]) {
@@ -812,7 +831,7 @@ stock start_hltv_status(id, bool:viaConsole) {
     copy(data[2], sizeof(data) - 3, requester);
 
     if (!send_state_request("hltv_status_callback", data, sizeof(data))) {
-        status_reply(id, viaConsole, "[KTP HLTV] HLTV status not checked: curl_easy_init failed");
+        status_reply(id, viaConsole, "[KTP HLTV] HLTV status not checked: the request could not be sent");
         log_amx("[KTP HLTV] HLTV status result=not_sent port=%d requester=%s api=%s", g_hltvPort, requester, origin);
         return;
     }
