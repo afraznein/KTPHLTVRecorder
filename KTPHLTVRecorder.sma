@@ -1,4 +1,4 @@
-/* KTP HLTV Recorder v1.10.0
+/* KTP HLTV Recorder v1.10.2
  * Match window logger (Phase F+A architecture)
  *
  * AUTHOR: Nein_
@@ -51,10 +51,10 @@
  *                                   ; .hltvrestart work regardless
  *   hltv_api_url  = http://...:8087  ; used by .hltvrestart + match-start /state
  *   hltv_api_key  = <key>            ; used by .hltvrestart + match-start /state
- *   hltv_port     = 27020            ; paired HLTV port (logged for renamer); no
+ *   hltv_port     = <paired port>    ; paired HLTV port (logged for renamer); no
  *                                    ; default -- unset or invalid logs hltv_port=0
  *                                    ; and disables .hltvrestart + the health check
- *   hltv_friendly = ATL1             ; UPPER fleet alias (NEW v1.7.0) — drives
+ *   hltv_friendly = <UPPER alias>    ; UPPER fleet alias (NEW v1.7.0) — drives
  *                                    ; the portal-URL hint in match-start chat
  *                                    ; and the demo glob the renamer produces
  *
@@ -65,12 +65,16 @@
  * sites in ktp_match_start/ktp_match_end/ktp_match_aborted exactly):
  *   [KTP HLTV] MATCH_WINDOW_OPEN  match_id=<id> half=<h> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> enabled=<0|1>
  *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> score=<a>-<b>
- *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> reason=<secondhalf_cancel|forcereset|abandoned|abandoned_pending>
+ *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> reason=<secondhalf_cancel|forcereset|abandoned|abandoned_pending|abandoned_ot>
  *
  * Both lines are emitted regardless of `hltv_enabled` value. The renamer
  * reads these from each game server's amxx log via paramiko-tail.
  *
  * CHANGELOG (most recent first; full history in CHANGELOG.md):
+ *   v1.10.2 (2026-12-05): the restart confirm is one word, .hltvconfirm, because
+ *     a two-word chat command never matches. Chat demo names follow the renamer.
+ *   v1.10.1 (2026-12-05): a curl request that did not start (non-zero
+ *     curl_easy_perform) now frees its handle and lowers the in-flight count.
  *   v1.10.0 (2026-12-03): .hltvstatus / amx_hltvstatus runs the /state check on
  *     demand. The match-start check logs the HTTP status of a refusal. A changed
  *     config logs one CONFIG_LOAD line. Every request sets VERIFYPEER 1 and
@@ -111,7 +115,7 @@
 #include <ktp_version_reporter>
 
 #define PLUGIN_NAME    "KTP HLTV Recorder"
-#define PLUGIN_VERSION "1.10.1"
+#define PLUGIN_VERSION "1.10.2"
 #define PLUGIN_AUTHOR  "Nein_"
 
 // Admin flag for HLTV restart and status commands
@@ -188,11 +192,11 @@ public plugin_init() {
     register_clcmd("say_team .hltvrestart", "cmd_hltv_restart");
     register_clcmd("say /hltvrestart", "cmd_hltv_restart");
     register_clcmd("say_team /hltvrestart", "cmd_hltv_restart");
-    // A quoted chat line arrives as one argv token, so the confirm form needs its own match.
-    register_clcmd("say .hltvrestart confirm", "cmd_hltv_restart_confirm");
-    register_clcmd("say_team .hltvrestart confirm", "cmd_hltv_restart_confirm");
-    register_clcmd("say /hltvrestart confirm", "cmd_hltv_restart_confirm");
-    register_clcmd("say_team /hltvrestart confirm", "cmd_hltv_restart_confirm");
+    // One word: AMXX keeps only the first word after say, and chat sends the whole line as one argument.
+    register_clcmd("say .hltvconfirm", "cmd_hltv_restart_confirm");
+    register_clcmd("say_team .hltvconfirm", "cmd_hltv_restart_confirm");
+    register_clcmd("say /hltvconfirm", "cmd_hltv_restart_confirm");
+    register_clcmd("say_team /hltvconfirm", "cmd_hltv_restart_confirm");
 
     register_clcmd("say .hltvstatus", "cmd_hltv_status");
     register_clcmd("say_team .hltvstatus", "cmd_hltv_status");
@@ -306,22 +310,34 @@ stock half_string(half, output[], maxlen) {
     }
 }
 
-// Build the search-glob for a given match window. The renamer produces files
-// of the form:
-//   <matchtype>_<match_id>-<UPPER_FRIENDLY>(_h<n>)?-<hltv_ts>-<map>.dem
+// The renamer's name for a match window:
+//   <matchtype>_<match_id>[-<FRIENDLY>][_h1|_h2]-<hltv_ts>-<map>.dem
 // e.g., ktp_1777070040-ATL1_h1-2604241856-dod_lennon5_b1.dem
-// We can't predict <hltv_ts> at match_start (HLTV picks it on source-rotate),
-// so we hand players a glob keyed on the parts we DO know — match_id and
-// UPPER_FRIENDLY. They can grep their filename listing or hit the portal.
-stock build_expected_demo_glob(const matchId[], MatchType:matchType, half, output[], maxlen) {
-    new typeStr[16], halfStr[16];
-    match_type_string(matchType, typeStr, charsmax(typeStr));
-    half_string(half, halfStr, charsmax(halfStr));
-    if (g_hltvFriendly[0]) {
-        formatex(output, maxlen, "%s_%s-%s_%s-*.dem", typeStr, matchId, g_hltvFriendly, halfStr);
+// It skips the friendly when match_id already ends in -<FRIENDLY> (KTPMatchHandler
+// bakes the short hostname in) and writes a half marker only for h1/h2.
+// <hltv_ts> is picked by HLTV on source-rotate, so chat can only offer a glob.
+stock build_demo_stem(const matchId[], const typeStr[], output[], maxlen) {
+    new suffix[20];
+    formatex(suffix, charsmax(suffix), "-%s", g_hltvFriendly);
+    new idLen = strlen(matchId), sufLen = strlen(suffix);
+    if (g_hltvFriendly[0] && !(idLen >= sufLen && equal(matchId[idLen - sufLen], suffix))) {
+        formatex(output, maxlen, "%s_%s-%s", typeStr, matchId, g_hltvFriendly);
     } else {
-        // Friendly not configured — best-effort glob without it.
-        formatex(output, maxlen, "%s_%s-*_%s-*.dem", typeStr, matchId, halfStr);
+        formatex(output, maxlen, "%s_%s", typeStr, matchId);
+    }
+}
+
+stock build_expected_demo_glob(const matchId[], MatchType:matchType, half, output[], maxlen) {
+    new typeStr[16], stem[128];
+    match_type_string(matchType, typeStr, charsmax(typeStr));
+    build_demo_stem(matchId, typeStr, stem, charsmax(stem));
+    if (half != 1 && half != 2) {
+        formatex(output, maxlen, "%s-*.dem", stem);
+    } else if (g_hltvFriendly[0]) {
+        formatex(output, maxlen, "%s_h%d-*.dem", stem, half);
+    } else {
+        // Without the friendly we cannot tell whether the renamer appended one.
+        formatex(output, maxlen, "%s*_h%d-*.dem", stem, half);
     }
 }
 
@@ -377,14 +393,16 @@ public ktp_match_end(const matchId[], const map[], MatchType:matchType, team1Sco
     // produces the canonical filenames within ~30s of this log line; the
     // 4 AM organizer then sorts them into the per-friendly portal directory.
     if (g_hltvEnabled) {
+        new stem[128];
+        build_demo_stem(matchId, typeStr, stem, charsmax(stem));
         if (g_hltvFriendly[0]) {
             client_print(0, print_chat,
-                "[KTP] Match recorded — find %s_%s-%s_*.dem at https://fastdl.ktpdod.com/demos/%s/%s/ after the next 4 AM ET sort",
-                typeStr, matchId, g_hltvFriendly, g_hltvFriendly, typeStr);
+                "[KTP] Match recorded — find %s*.dem at https://fastdl.ktpdod.com/demos/%s/%s/ after the next 4 AM ET sort",
+                stem, g_hltvFriendly, typeStr);
         } else {
             client_print(0, print_chat,
-                "[KTP] Match recorded — find %s_%s-*.dem at https://fastdl.ktpdod.com/demos/ after the next 4 AM ET sort",
-                typeStr, matchId);
+                "[KTP] Match recorded — find %s*.dem at https://fastdl.ktpdod.com/demos/ after the next 4 AM ET sort",
+                stem);
         }
     }
 }
@@ -635,6 +653,16 @@ public cmd_hltv_restart(id) {
 }
 
 public cmd_hltv_restart_confirm(id) {
+    if (!(get_user_flags(id) & ADMIN_HLTVRESTART))
+        return handle_hltv_restart(id, true);
+
+    // Only answers a prompt this admin was given, so a stray confirm never restarts on its own.
+    new auth[35];
+    get_user_authid(id, auth, charsmax(auth));
+    if (!equal(g_confirmAuth, auth) || get_systime() > g_confirmExpires) {
+        client_print(id, print_chat, "[KTP HLTV] No HLTV restart is waiting for your confirmation. Type .hltvrestart first.");
+        return PLUGIN_HANDLED;
+    }
     return handle_hltv_restart(id, true);
 }
 
@@ -673,7 +701,7 @@ stock handle_hltv_restart(id, bool:confirmed) {
             copy(g_confirmAuth, charsmax(g_confirmAuth), adminAuth);
             g_confirmExpires = now + RESTART_CONFIRM_WINDOW;
             client_print(id, print_chat,
-                "[KTP HLTV] A match is active: restarting HLTV drops every viewer and splits the demo. Type .hltvrestart confirm within %d s to proceed.",
+                "[KTP HLTV] A match is active: restarting HLTV drops every viewer and splits the demo. Type .hltvconfirm within %d s to proceed.",
                 RESTART_CONFIRM_WINDOW);
             log_amx("[KTP HLTV] Admin %s <%s> HLTV restart during an active match awaiting confirm (port %d)",
                 adminName, adminAuth, g_hltvPort);
