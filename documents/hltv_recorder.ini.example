@@ -11,14 +11,16 @@ hltv_api_url = http://74.91.112.242:8087
 ; Must match the key configured in hltv-api.py on the data server
 hltv_api_key = your-api-key-here
 
-; HLTV server port
+; HLTV server port -- SET THIS PER INSTANCE.
 ; Each game server should have a unique paired HLTV port
+; The placeholder is rejected at load (logged as hltv_port=0, .hltvrestart and the
+; health check disabled), so an unedited copy never reaches another server's proxy.
 ; Example mapping:
 ;   Game Server Atlanta 1 (27015) -> HLTV 27020
 ;   Game Server Atlanta 2 (27016) -> HLTV 27021
 ;   Game Server Atlanta 3 (27017) -> HLTV 27022
 ;   etc.
-hltv_port = 27020
+hltv_port = __SET_ME__
 
 ; Fleet-friendly alias (UPPERCASE) — drives the portal URL hint shown in
 ; match-start chat and the demo glob the renamer service produces.
@@ -29,7 +31,8 @@ hltv_port = 27020
 ;   Denver:    DEN1..DEN5
 ;   New York:  NY1..NY5
 ;   Chicago:   CHI1..CHI4
-hltv_friendly = ATL1
+; Uncomment and set per instance. Left unset, chat falls back to a generic glob.
+;hltv_friendly = <ALIAS>
 
 ; (legacy; ignored in v1.7.0+ — recording is driven by HLTV cfg, not this plugin)
 ;hltv_stop_delay = 75

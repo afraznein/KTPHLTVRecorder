@@ -50,8 +50,8 @@ Since v1.7.0, HLTV instances record **always-on** via their own config (`record 
 hltv_enabled = 1
 hltv_api_url = http://74.91.112.242:8087
 hltv_api_key = your-api-key-here
-hltv_port = 27020
-hltv_friendly = ATL1
+hltv_port = <paired HLTV port>      ; per instance, see the table below
+hltv_friendly = <UPPER alias>       ; e.g. NY3
 ```
 
 | Key | Default | Description |

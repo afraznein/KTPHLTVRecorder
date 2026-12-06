@@ -96,6 +96,12 @@ Further corrections, all verified against source:
 - Repo `CLAUDE.md` listed one of the two CI workflows; added `config-tests.yml`
   and the `tests/` tree.
 
+The config template (`documents/hltv_recorder.ini.example`) and the README config
+block no longer ship `hltv_port = 27020` and `hltv_friendly = ATL1` as live values.
+A copy left unedited was a valid, quiet config aimed at Atlanta 1's proxy. The
+template now ships `hltv_port = __SET_ME__`, which the plugin rejects at load
+(`hltv_port=0`, loud), and `hltv_friendly` commented out. Template-only, no build.
+
 ## [1.10.0] - 2026-12-03
 
 ### Added
