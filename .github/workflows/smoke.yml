@@ -25,3 +25,25 @@ jobs:
       assert_plugin: KTPHLTVRecorder
     secrets:
       ktp_checkout_token: ${{ secrets.KTP_CHECKOUT_TOKEN }}
+
+  # The smoke job builds with the vendored ktp_matchhandler.inc, so a forward changed
+  # in KTPMatchHandler would leave it green. This job compares the two.
+  header:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Header check self-test
+        run: python3 scripts/test_check_matchhandler_header.py -v
+
+      - name: Vendored ktp_matchhandler.inc matches KTPMatchHandler's
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o /tmp/upstream_ktp_matchhandler.inc \
+            https://raw.githubusercontent.com/afraznein/KTPMatchHandler/main/ktp_matchhandler.inc
+          python3 scripts/check_matchhandler_header.py include/ktp_matchhandler.inc /tmp/upstream_ktp_matchhandler.inc

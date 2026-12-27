@@ -15,15 +15,19 @@ forward ktp_match_start(const matchId[], const map[], MatchType:matchType, half)
 // Side-to-team map, delivered before the matching ktp_match_start. matchType is a string here.
 forward ktp_match_side_map(const matchId[], const map[], const matchType[], half, alliesSlot, axisSlot);
 
-// Fires once at first-half end, before the changelevel.
+// A period that ends without ending the match, before the changelevel: the first
+// half (half 1) and each OT round that ends still tied (101+). Scores are that
+// period's own, in team order. A tied regulation ends with ktp_match_end instead.
 forward ktp_half_end(const matchId[], const map[], MatchType:matchType, half, team1Score, team2Score);
 
-// A match that finished (regulation, OT, or a 2nd half abandoned while live). Stats consumers treat it as a result.
+// A match that finished (regulation or OT). Stats consumers treat it as a result.
 forward ktp_match_end(const matchId[], const map[], MatchType:matchType, team1Score, team2Score);
 
 // A match closed with no result: a second-half .cancel ("secondhalf_cancel"),
 // a .forcereset ("forcereset"), a pending second half dropped by a map change
-// ("abandoned", "abandoned_pending"), or an OT round cut off by a map change
-// ("abandoned_ot"). None of these fires ktp_match_end, so a
+// or left with no players when its map ran out ("abandoned", "abandoned_pending"), a regulation half cut off by a map change
+// ("abandoned_regulation"), an OT round cut off by a map change
+// or left with no players before it started ("abandoned_ot"), or a 2nd half finished across a map change whose score
+// cannot be verified ("score_unverified"). None of these fires ktp_match_end, so a
 // consumer that only scores results can ignore this one.
 forward ktp_match_aborted(const matchId[], const map[], MatchType:matchType, const reason[]);

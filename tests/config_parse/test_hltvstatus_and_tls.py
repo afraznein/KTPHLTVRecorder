@@ -44,7 +44,7 @@ def test_status_refuses_unconfigured_api_before_sending() -> None:
 
 
 def test_status_and_match_start_share_one_request() -> None:
-    assert 'send_state_request("hltv_health_check_callback")' in _body("stock request_hltv_health_check()")
+    assert 'send_state_request("hltv_health_check_callback", data, sizeof(data))' in _body("stock request_hltv_health_check()")
     assert 'send_state_request("hltv_status_callback", data, sizeof(data))' in _body("stock start_hltv_status(")
     assert SOURCE.count('"%s/hltv/%d/state"') == 1
 
@@ -60,8 +60,8 @@ def test_status_logs_one_result_line_with_curl_and_http() -> None:
 
 def test_status_reply_rechecks_requester_identity() -> None:
     body = _body("public hltv_status_callback(")
-    assert "equal(authid, data[2])" in body
-    assert body.index("equal(authid, data[2])") < body.index("status_reply(")
+    assert "equal(authid, data[3])" in body
+    assert body.index("equal(authid, data[3])") < body.index("status_reply(")
 
 
 def test_every_curl_handle_states_tls_verification() -> None:
