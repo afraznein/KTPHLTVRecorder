@@ -11,13 +11,17 @@ All notable changes to KTPHLTVRecorder will be documented in this file.
 **The end-of-match chat line said "Match recorded" whatever the checks had found.**
 With HLTV down for a whole match, players were warned at each half and then told the
 match was recorded, with the name of a demo that did not exist. The line now says
-"Match recorded" only when the latest `/state` check of that match answered that HLTV
-was running and recording. Otherwise it says recording was not confirmed and a demo
-may be missing, and still names the file to look for.
+"Match recorded" only when the latest `/state` check of every half that started
+answered that HLTV was running and recording. Otherwise it says recording was not
+confirmed, and still names the file to look for. A good second half does not hide a
+failed first one.
 
-Each match start clears the previous answer, and so does an admin's `.hltvstatus`. A
-check that was skipped, refused, timed out or never answered therefore counts as not
+Each match start clears the previous answer, and so do an admin's `.hltvstatus` and an
+accepted `.hltvrestart`, which only a later check can confirm again. A check that was skipped, refused, timed out or never answered therefore counts as not
 confirmed, and nothing carries over from the match before.
+
+**The end-of-match line could lose the end of its link.** The client cuts a chat line at
+127 bytes. Both versions of the line are shorter now and fit whole.
 
 **A late reply to an earlier match-start check could announce the wrong demo name.**
 `ktp_match_start` can fire twice for one half. A reply to the earlier check is now

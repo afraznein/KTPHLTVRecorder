@@ -111,8 +111,8 @@ def test_demo_name_check_rejects_the_old_shapes() -> None:
     mutations = [
         SOURCE.replace("if (half != 1 && half != 2) {", "if (half == 0) {", 1),
         SOURCE.replace(" && !(idLen >= sufLen && equal(matchId[idLen - sufLen], suffix))", "", 1),
-        SOURCE.replace('"[KTP] %s %s*.dem at https://fastdl.ktpdod.com/demos/%s/%s/',
-                       '"[KTP] %s %s_%s-%s_*.dem at https://fastdl.ktpdod.com/demos/%s/%s/', 1),
+        SOURCE.replace('"[KTP] %s: %s*.dem at https://fastdl.ktpdod.com/demos/%s/%s/',
+                       '"[KTP] %s: %s_%s-%s_*.dem at https://fastdl.ktpdod.com/demos/%s/%s/', 1),
     ]
     for mutated in mutations:
         assert mutated != SOURCE, "mutation did not apply"

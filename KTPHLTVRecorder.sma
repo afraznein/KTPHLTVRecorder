@@ -72,7 +72,7 @@
  *
  * CHANGELOG (most recent first; full history in CHANGELOG.md):
  *   v1.10.4 (2026-12-27): the end-of-match chat line says "Match recorded" only
- *     when the latest /state check for that match answered that HLTV was recording.
+ *     when the latest /state check of every half answered that HLTV was recording.
  *   v1.10.3 (2026-12-06): the .hltvrestart audit embed goes out only once the
  *     restart request was accepted by curl.
  *   v1.10.2 (2026-12-05): the restart confirm is one word, .hltvconfirm, because
@@ -179,10 +179,12 @@ new g_pendingExpectedDemo[160];
 new g_pendingHalfStr[16];
 new g_pendingPortalPath[64];
 
-// What the latest /state check said about the running match. Every check takes a new
-// ticket and clears the answer, so one that never replies, or a late reply to an
-// earlier one, cannot read as recording.
+// What the latest /state check said about the running half. Every check, and every
+// restart sent, takes a new ticket and clears the answer, so one that never replies,
+// or a late reply to an earlier one, cannot read as recording.
 new g_checkMatchId[64];
+new g_checkHalf;
+new bool:g_earlierHalfMissed;   // a half of this match before g_checkHalf was not confirmed
 new g_checkTicket;
 new g_matchStartTicket;   // the ticket of the latest match-start check
 new bool:g_recordingConfirmed;
@@ -379,7 +381,14 @@ public ktp_match_start(const matchId[], const map[], MatchType:matchType, half) 
     );
 
     // Before the enabled gate: a match that is never checked must not inherit the last one's answer.
+    if (!equal(matchId, g_checkMatchId)) {
+        // First seen past its opening half: this process has no answer for the halves before.
+        g_earlierHalfMissed = half != 1 && half != 101;
+    } else if (half != g_checkHalf && !g_recordingConfirmed) {
+        g_earlierHalfMissed = true;
+    }
     copy(g_checkMatchId, charsmax(g_checkMatchId), matchId);
+    g_checkHalf = half;
     g_matchStartTicket = new_recording_check();
 
     // Player-facing chat — announce the expected post-rename demo glob AFTER
@@ -409,22 +418,26 @@ public ktp_match_end(const matchId[], const map[], MatchType:matchType, team1Sco
     // produces the canonical filenames within ~30s of this log line; the
     // 4 AM organizer then sorts them into the per-friendly portal directory.
     if (g_hltvEnabled) {
-        new stem[128], lead[80];
+        // The client cuts a chat line at 127 bytes, so keep both leads short enough for the whole link.
+        new stem[128], lead[32];
         build_demo_stem(matchId, typeStr, stem, charsmax(stem));
-        if (g_recordingConfirmed && equal(matchId, g_checkMatchId))
-            copy(lead, charsmax(lead), "Match recorded — find");
+        if (g_recordingConfirmed && !g_earlierHalfMissed && equal(matchId, g_checkMatchId))
+            copy(lead, charsmax(lead), "Match recorded");
         else
-            copy(lead, charsmax(lead), "Recording not confirmed, a demo may be missing — look for");
+            copy(lead, charsmax(lead), "Recording not confirmed");
         if (g_hltvFriendly[0]) {
             client_print(0, print_chat,
-                "[KTP] %s %s*.dem at https://fastdl.ktpdod.com/demos/%s/%s/ after the next 4 AM ET sort",
+                "[KTP] %s: %s*.dem at https://fastdl.ktpdod.com/demos/%s/%s/ after 4 AM ET",
                 lead, stem, g_hltvFriendly, typeStr);
         } else {
             client_print(0, print_chat,
-                "[KTP] %s %s*.dem at https://fastdl.ktpdod.com/demos/ after the next 4 AM ET sort",
+                "[KTP] %s: %s*.dem at https://fastdl.ktpdod.com/demos/ after 4 AM ET",
                 lead, stem);
         }
     }
+
+    // An overtime under the same id is a recording of its own.
+    g_checkMatchId[0] = EOS;
 }
 
 // Forward from KTPMatchHandler — any close with no result; the reason is passed through
@@ -760,6 +773,8 @@ stock handle_hltv_restart(id, bool:confirmed) {
     if (!send_hltv_restart(id))
         return PLUGIN_HANDLED;
     g_lastRestartSent = now;
+    // Any earlier answer was about the process this restart ends; only a new check can confirm.
+    new_recording_check();
 
     new description[256];
     formatex(description, charsmax(description),

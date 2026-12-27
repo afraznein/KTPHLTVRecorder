@@ -2,7 +2,7 @@
 
 Cut down from KTPMatchHandler's tests/config_parse/_pawn_sim.py. It interprets the
 Pawn subset the match forwards and the /state check are written in: if/else, return,
-`new`, assignment, ++/--, calls, && || ! ?: comparisons and arithmetic. Anything else
+`new`, assignment, ++/--, calls, && || ! ?: comparisons, arithmetic and &. Anything else
 raises, so a handler that outgrows the subset fails here instead of being half-run.
 Natives come from the test as a dict; an unknown one raises.
 """
@@ -16,10 +16,10 @@ _TOKEN = re.compile(r"""
   | (?P<tag>[A-Za-z_]\w*:(?=[A-Za-z_(]))
   | (?P<num>\d+)
   | (?P<id>[A-Za-z_]\w*)
-  | (?P<op>&&|\|\||==|!=|<=|>=|\+\+|--|\+=|-=|[-+*/%!<>=?:(){}\[\],;])
+  | (?P<op>&&|\|\||==|!=|<=|>=|\+\+|--|\+=|-=|[-+*/%!<>=?:(){}\[\],;&])
 """, re.X)
-_BINARY = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, ">": 4, "<=": 4, ">=": 4,
-           "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
+_BINARY = {"||": 1, "&&": 2, "&": 3, "==": 4, "!=": 4, "<": 5, ">": 5, "<=": 5, ">=": 5,
+           "+": 6, "-": 6, "*": 7, "/": 7, "%": 7}
 
 
 def _strip_comments(text: str) -> str:
@@ -282,7 +282,7 @@ class Plugin:
             b = self._eval(node[3], local)
             return {"==": lambda: a == b, "!=": lambda: a != b, "<": lambda: a < b, ">": lambda: a > b,
                     "<=": lambda: a <= b, ">=": lambda: a >= b, "+": lambda: a + b, "-": lambda: a - b,
-                    "*": lambda: a * b, "/": lambda: a // b, "%": lambda: a % b}[op]()
+                    "*": lambda: a * b, "/": lambda: a // b, "%": lambda: a % b, "&": lambda: int(a) & int(b)}[op]()
         if kind == "call":
             name, arg_nodes = node[1], node[2]
             if name in ("charsmax", "sizeof"):
