@@ -1,6 +1,6 @@
 # KTPHLTVRecorder
 
-**Version 1.10.3** - Match-window logger for the always-on HLTV recording pipeline.
+**Version 1.10.4** - Match-window logger for the always-on HLTV recording pipeline.
 
 ## Overview
 
@@ -87,7 +87,7 @@ The plugin can't predict `<hltv_ts>` at match start, so chat announces a glob bu
 1. HLTV instances are always recording — `record auto_<friendly>` in each HLTV config at boot. The plugin never sends record/stop commands
 2. On `ktp_match_start`: plugin logs `[KTP HLTV] MATCH_WINDOW_OPEN match_id=... half=... match_type=... map=... hltv_port=... wall_time=... enabled=<0|1>`
 3. Still at match start (if `hltv_enabled`): async `/state` health check — success announces the expected demo glob + portal URL in chat; failure prints an explicit warning (API unreachable / HLTV offline / not recording). Warn-only — no recovery is attempted
-4. On `ktp_match_end`: plugin logs `MATCH_WINDOW_CLOSE` with the final score and announces the portal location in chat. On `ktp_match_aborted` (a second-half `.cancel` or a `.forcereset`, 1.8.0+) it logs the same line with `reason=<secondhalf_cancel|forcereset>` in place of `score=`, and prints nothing
+4. On `ktp_match_end`: plugin logs `MATCH_WINDOW_CLOSE` with the final score and says in chat where to look for the demo. The line says "Match recorded" only when the latest `/state` check since the match (or its current half) started answered that HLTV was recording; otherwise it says recording was not confirmed. On `ktp_match_aborted` (any close with no result, 1.8.0+) it logs the same line with `reason=` in place of `score=`, and prints nothing. The reason is passed through unread; `include/ktp_matchhandler.inc` lists them
 5. The `hltv-demo-renamer` service tails the amxx logs, associates `auto_*` segments with match windows, and renames them to canonical filenames within ~30s of match end
 
 Both `MATCH_WINDOW_*` lines are emitted regardless of `hltv_enabled` — they are the renamer's input contract and their format must stay stable.

@@ -20,6 +20,7 @@ This will:
 - `KTPHLTVRecorder.sma` - Main plugin source
 - `compile.sh` - WSL compile script (also generates `build_info.inc` with git SHA + UTC build time)
 - `compiled/` - Compiled .amxx output
+- `include/ktp_matchhandler.inc` - Vendored forward signatures; `smoke.yml` fails on a non-comment difference from KTPMatchHandler's `main` (`scripts/check_matchhandler_header.py`)
 - `documents/hltv_recorder.ini.example` - Config template
 - `tests/config_parse/` - pytest schema guard for the ini template
 - `.github/workflows/config-tests.yml` - ini-template schema test
@@ -28,7 +29,7 @@ This will:
 - `.github/workflows/smoke.yml` - Tier 1 build-time smoke (calls KTPInfrastructure's reusable workflow)
 
 ## Purpose
-Hooks `ktp_match_start` / `ktp_match_end` from KTPMatchHandler and emits structured `MATCH_WINDOW_OPEN` / `MATCH_WINDOW_CLOSE` log lines that the data server's `hltv-demo-renamer` service uses to name demos post-match. Since v1.7.0 the plugin does **not** drive recording — HLTV instances record always-on via `record auto_<friendly>` in their own config. One game server pairs 1:1 with one HLTV proxy instance; the HTTP API is used only for the `.hltvrestart` admin command and the match-start `/state` health check (warn-only — the plugin never restarts or recovers HLTV on its own).
+Hooks `ktp_match_start` / `ktp_match_end` / `ktp_match_aborted` from KTPMatchHandler and emits structured `MATCH_WINDOW_OPEN` / `MATCH_WINDOW_CLOSE` log lines that the data server's `hltv-demo-renamer` service uses to name demos post-match. Since v1.7.0 the plugin does **not** drive recording — HLTV instances record always-on via `record auto_<friendly>` in their own config. One game server pairs 1:1 with one HLTV proxy instance; the HTTP API is used only for the `.hltvrestart` admin command and the match-start `/state` health check (warn-only — the plugin never restarts or recovers HLTV on its own).
 
 ## Dependencies
 - **KTPMatchHandler v0.10.4+** — provides `ktp_match_start` and `ktp_match_end` forwards; v0.10.188+ also fires `ktp_match_aborted` (an older handler never does)
@@ -78,7 +79,8 @@ Recording is always-on: each HLTV instance's cfg carries `record auto_<friendly>
 The plugin's job per match:
 1. `ktp_match_start` → log `[KTP HLTV] MATCH_WINDOW_OPEN match_id=... half=... match_type=... map=... hltv_port=... wall_time=...`
 2. If `hltv_enabled`: async `GET /hltv/<port>/state` health check, then chat — either the expected demo glob + portal URL, or an explicit warning (API unreachable / HLTV offline / not recording). **Warn-only**: the health check never restarts or recovers anything.
-3. `ktp_match_end` → log `MATCH_WINDOW_CLOSE` with score; chat points players at the portal.
+3. `ktp_match_end` → log `MATCH_WINDOW_CLOSE` with score; chat points players at the portal. It says "Match recorded" only when the latest `/state` check of that match said recording. Each check (match start or `.hltvstatus`) takes a ticket and clears the previous answer, so a check that never answers, or a late reply to an earlier one, reads as not confirmed.
+4. `ktp_match_aborted` → log `MATCH_WINDOW_CLOSE` with `reason=`; no chat.
 
 The `MATCH_WINDOW_*` lines are the renamer's input contract — emitted regardless of `hltv_enabled`, format must stay stable (renamer parses with regexes; matchtype regex is lowercase-only). The contract is **not** that a line appears once: `ktp_match_start` can double-fire for h1, seconds or minutes apart with distinct `wall_time` values, so anything consuming these lines has to be idempotent on `(port, match_id, half)`. The renamer already is; a new consumer that assumes uniqueness will silently mis-close windows.
 
@@ -107,7 +109,7 @@ wave with `KTPInfrastructure/scripts/stage-wave.py`, never by writing `KTPHLTVRe
 directly. The live build's md5 is recorded outside this repo (the root `fleet-versions` skill), not here.
 
 ## Related Projects
-- `N:\Nein_\KTP Git Projects\KTPMatchHandler` - Source of `ktp_match_start` / `ktp_match_end` forwards
+- `N:\Nein_\KTP Git Projects\KTPMatchHandler` - Source of the `ktp_match_start` / `ktp_match_end` / `ktp_match_aborted` forwards
 - `N:\Nein_\KTP Git Projects\KTPInfrastructure` - HLTV API service + FIFO pipe + wrapper scripts (data server)
 - `N:\Nein_\KTP Git Projects\KTPAMXX` - Custom AMX Mod X fork (compiler + curl module + shared include)
 - `N:\Nein_\KTP Git Projects\KTP DoD Server` - Test server with staged plugins

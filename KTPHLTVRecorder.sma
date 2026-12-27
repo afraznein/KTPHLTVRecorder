@@ -1,9 +1,9 @@
-/* KTP HLTV Recorder v1.10.3
+/* KTP HLTV Recorder v1.10.4
  * Match window logger (Phase F+A architecture)
  *
  * AUTHOR: Nein_
- * VERSION: 1.10.0
- * DATE: 2026-12-03
+ * VERSION: 1.10.4
+ * DATE: 2026-12-27
  *
  * DESCRIPTION:
  * In v1.7.0 the recording-control responsibility moves from this plugin to
@@ -65,12 +65,14 @@
  * sites in ktp_match_start/ktp_match_end/ktp_match_aborted exactly):
  *   [KTP HLTV] MATCH_WINDOW_OPEN  match_id=<id> half=<h> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> enabled=<0|1>
  *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> score=<a>-<b>
- *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> reason=<secondhalf_cancel|forcereset|abandoned|abandoned_pending|abandoned_ot>
+ *   [KTP HLTV] MATCH_WINDOW_CLOSE match_id=<id> match_type=<t> map=<m> hltv_port=<p> wall_time=<unix> reason=<ktp_match_aborted's reason, unread; listed in ktp_matchhandler.inc>
  *
  * Both lines are emitted regardless of `hltv_enabled` value. The renamer
  * reads these from each game server's amxx log via paramiko-tail.
  *
  * CHANGELOG (most recent first; full history in CHANGELOG.md):
+ *   v1.10.4 (2026-12-27): the end-of-match chat line says "Match recorded" only
+ *     when the latest /state check for that match answered that HLTV was recording.
  *   v1.10.3 (2026-12-06): the .hltvrestart audit embed goes out only once the
  *     restart request was accepted by curl.
  *   v1.10.2 (2026-12-05): the restart confirm is one word, .hltvconfirm, because
@@ -117,7 +119,7 @@
 #include <ktp_version_reporter>
 
 #define PLUGIN_NAME    "KTP HLTV Recorder"
-#define PLUGIN_VERSION "1.10.3"
+#define PLUGIN_VERSION "1.10.4"
 #define PLUGIN_AUTHOR  "Nein_"
 
 // Admin flag for HLTV restart and status commands
@@ -134,7 +136,7 @@
 // KTPMatchHandler native; filtered optional so this plugin still loads without it.
 native ktp_is_match_active();
 
-// Match types — mirrors KTPMatchHandler enum (verified against v0.10.121).
+// Match types — mirrors KTPMatchHandler's enum; ktp_matchhandler.inc states the values.
 // Used only for the match_type=<str> field in log lines; the renamer maps
 // these to file-prefix conventions (ktp_, scrim_, 12man_, draft_, ktpot_,
 // draftot_) when renaming auto-* segments. Prefixes are lowercase — see
@@ -176,6 +178,14 @@ new g_lastConfigLine[256];
 new g_pendingExpectedDemo[160];
 new g_pendingHalfStr[16];
 new g_pendingPortalPath[64];
+
+// What the latest /state check said about the running match. Every check takes a new
+// ticket and clears the answer, so one that never replies, or a late reply to an
+// earlier one, cannot read as recording.
+new g_checkMatchId[64];
+new g_checkTicket;
+new g_matchStartTicket;   // the ticket of the latest match-start check
+new bool:g_recordingConfirmed;
 
 // Curl headers, reused by .hltvrestart and the match-start /state health check.
 // IMPORTANT: never free/recreate while requests are in flight (use-after-free).
@@ -368,6 +378,10 @@ public ktp_match_start(const matchId[], const map[], MatchType:matchType, half) 
         matchId, halfStr, typeStr, map, g_hltvPort, get_systime(), g_hltvEnabled
     );
 
+    // Before the enabled gate: a match that is never checked must not inherit the last one's answer.
+    copy(g_checkMatchId, charsmax(g_checkMatchId), matchId);
+    g_matchStartTicket = new_recording_check();
+
     // Player-facing chat — announce the expected post-rename demo glob AFTER
     // verifying HLTV is alive and recording. Stash context for the async
     // /state callback; chat fires from hltv_health_check_callback.
@@ -391,27 +405,31 @@ public ktp_match_end(const matchId[], const map[], MatchType:matchType, team1Sco
         matchId, typeStr, map, g_hltvPort, get_systime(), team1Score, team2Score
     );
 
-    // Player-facing chat — confirm match is recorded. Renamer (Phase 1c)
+    // Player-facing chat — where to look for the demo. Renamer (Phase 1c)
     // produces the canonical filenames within ~30s of this log line; the
     // 4 AM organizer then sorts them into the per-friendly portal directory.
     if (g_hltvEnabled) {
-        new stem[128];
+        new stem[128], lead[80];
         build_demo_stem(matchId, typeStr, stem, charsmax(stem));
+        if (g_recordingConfirmed && equal(matchId, g_checkMatchId))
+            copy(lead, charsmax(lead), "Match recorded — find");
+        else
+            copy(lead, charsmax(lead), "Recording not confirmed, a demo may be missing — look for");
         if (g_hltvFriendly[0]) {
             client_print(0, print_chat,
-                "[KTP] Match recorded — find %s*.dem at https://fastdl.ktpdod.com/demos/%s/%s/ after the next 4 AM ET sort",
-                stem, g_hltvFriendly, typeStr);
+                "[KTP] %s %s*.dem at https://fastdl.ktpdod.com/demos/%s/%s/ after the next 4 AM ET sort",
+                lead, stem, g_hltvFriendly, typeStr);
         } else {
             client_print(0, print_chat,
-                "[KTP] Match recorded — find %s*.dem at https://fastdl.ktpdod.com/demos/ after the next 4 AM ET sort",
-                stem);
+                "[KTP] %s %s*.dem at https://fastdl.ktpdod.com/demos/ after the next 4 AM ET sort",
+                lead, stem);
         }
     }
 }
 
-// Forward from KTPMatchHandler — match closed with no result (2nd-half .cancel,
-// .forcereset, or a pending 2nd half abandoned). Same close as ktp_match_end; reason= replaces score=
-// because there is no final score, and a 0-0 would read as one.
+// Forward from KTPMatchHandler — any close with no result; the reason is passed through
+// unread. Same close as ktp_match_end; reason= replaces score= because there is no
+// final score, and a 0-0 would read as one.
 public ktp_match_aborted(const matchId[], const map[], MatchType:matchType, const reason[]) {
     new typeStr[16];
     match_type_string(matchType, typeStr, charsmax(typeStr));
@@ -432,8 +450,19 @@ public ktp_match_aborted(const matchId[], const map[], MatchType:matchType, cons
 //
 // Context (g_pendingExpectedDemo / g_pendingHalfStr) is stashed by
 // ktp_match_start before we kick this off — passing it through curl
-// userdata would mean re-encoding strings as cell arrays, and we never have
-// more than one match-start in flight on a given server.
+// userdata would mean re-encoding strings as cell arrays. Only the ticket goes
+// through userdata: match start can fire twice for one half, and the reply to the
+// first must not speak for the second.
+
+stock new_recording_check() {
+    g_recordingConfirmed = false;
+    return ++g_checkTicket;
+}
+
+stock note_recording_check(ticket, bool:isRecording) {
+    if (ticket == g_checkTicket)
+        g_recordingConfirmed = isRecording;
+}
 
 stock request_hltv_health_check() {
     if (!g_hltvApiUrl[0] || g_curlHeaders == SList_Empty || g_hltvPort == 0) {
@@ -444,7 +473,9 @@ stock request_hltv_health_check() {
         return;
     }
 
-    if (!send_state_request("hltv_health_check_callback")) {
+    new data[1];
+    data[0] = g_matchStartTicket;
+    if (!send_state_request("hltv_health_check_callback", data, sizeof(data))) {
         client_print(0, print_chat, "[KTP] HLTV %s: recording status not checked", g_pendingHalfStr);
     }
 }
@@ -514,13 +545,21 @@ stock read_state_reply(CURL:curl, CURLcode:code, &bool:processRunning, &bool:rec
     return httpCode;
 }
 
-public hltv_health_check_callback(CURL:curl, CURLcode:code) {
+public hltv_health_check_callback(CURL:curl, CURLcode:code, const data[]) {
     if (g_requestsInFlight > 0)
         g_requestsInFlight--;
 
     new bool:processRunning, bool:recording, bool:apiError;
     new httpCode = read_state_reply(curl, code, processRunning, recording, apiError);
     curl_easy_cleanup(curl);
+    note_recording_check(data[0], processRunning && recording);
+
+    // The pending demo name and half now belong to a later match start, whose own reply announces them.
+    if (data[0] != g_matchStartTicket) {
+        log_amx("[KTP HLTV] /state reply for an earlier match start ignored (port %d, code=%d, http=%d)",
+                g_hltvPort, _:code, httpCode);
+        return;
+    }
 
     if (code != CURLE_OK) {
         client_print(0, print_chat,
@@ -854,12 +893,13 @@ stock start_hltv_status(id, bool:viaConsole) {
         return;
     }
 
-    // data[0] = slot, data[1] = reply via console, data[2..] = requester authid:
-    // the slot can change hands before the callback runs.
-    new data[37];
+    // data[0] = slot, data[1] = reply via console, data[2] = check ticket, data[3..] =
+    // requester authid: the slot can change hands before the callback runs.
+    new data[38];
     data[0] = id;
     data[1] = viaConsole ? 1 : 0;
-    copy(data[2], sizeof(data) - 3, requester);
+    data[2] = new_recording_check();
+    copy(data[3], sizeof(data) - 4, requester);
 
     if (!send_state_request("hltv_status_callback", data, sizeof(data))) {
         status_reply(id, viaConsole, "[KTP HLTV] HLTV status not checked: the request could not be sent");
@@ -880,6 +920,7 @@ public hltv_status_callback(CURL:curl, CURLcode:code, const data[]) {
     if (code != CURLE_OK)
         curl_easy_strerror(code, error, charsmax(error));
     curl_easy_cleanup(curl);
+    note_recording_check(data[2], processRunning && recording);
 
     new origin[128];
     url_origin(g_hltvApiUrl, origin, charsmax(origin));
@@ -893,7 +934,7 @@ public hltv_status_callback(CURL:curl, CURLcode:code, const data[]) {
         copy(result, charsmax(result), "ok");
 
     log_amx("[KTP HLTV] HLTV status result=%s port=%d requester=%s api=%s curl=%d http=%d process_running=%d recording=%d api_error=%d",
-        result, g_hltvPort, data[2], origin, _:code, httpCode, processRunning, recording, apiError);
+        result, g_hltvPort, data[3], origin, _:code, httpCode, processRunning, recording, apiError);
 
     new id = data[0];
     if (id > 0) {
@@ -901,7 +942,7 @@ public hltv_status_callback(CURL:curl, CURLcode:code, const data[]) {
             return;
         new authid[35];
         get_user_authid(id, authid, charsmax(authid));
-        if (!equal(authid, data[2]))
+        if (!equal(authid, data[3]))
             return;
     }
 

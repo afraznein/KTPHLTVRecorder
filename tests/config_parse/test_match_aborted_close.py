@@ -1,8 +1,7 @@
 """Source-contract tests for the ktp_match_aborted window close.
 
-KTPMatchHandler fires ktp_match_aborted on a second-half .cancel, on
-.forcereset and on an abandoned pending second half, none of which fires
-ktp_match_end. The handler must emit the same
+KTPMatchHandler fires ktp_match_aborted for every close with no result, none of
+which fires ktp_match_end. The handler must emit the same
 MATCH_WINDOW_CLOSE line shape the renamer and the true-start backfill parse,
 and must build against ktp_matchhandler.inc so a signature drift fails the
 compile instead of silently never firing.
